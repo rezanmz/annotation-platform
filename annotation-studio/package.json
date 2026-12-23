@@ -15,6 +15,7 @@
     "db:generate": "drizzle-kit generate",
     "typecheck": "tsc --noEmit",
     "test": "node tests/run.mjs",
+    "guidelines": "node scripts/generate-guidelines.mjs",
     "migrate": "node --experimental-strip-types --no-warnings scripts/migrate.ts",
     "bootstrap": "node --experimental-strip-types --no-warnings scripts/bootstrap.ts",
     "prune": "node --experimental-strip-types --no-warnings scripts/prune.ts",

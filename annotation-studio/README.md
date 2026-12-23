@@ -1,6 +1,6 @@
 # Annotation Studio
 
-A private annotation application for EUR-Lex, United Nations, and chemistry question–answer
+A private annotation application for EUR-Lex, United Nations, and chemistry question and evidence
 evaluation. React/TypeScript frontend, `vinext` (Next.js-compatible) server, individual email/password
 accounts, explicit project memberships, and SQLite on a persistent volume.
 
@@ -8,7 +8,9 @@ accounts, explicit project memberships, and SQLite on a persistent volume.
 
 Node 22.18 or newer is required.
 
-Run `npm ci`, then `npm run dev` and open `http://localhost:5173/login`. Startup applies the
+Run `npm ci`. Use `npm run guidelines` to generate or replace both standard PDFs in the repository
+root. Skip that command when supplying custom guides. Run `npm run dev` and open
+`http://localhost:5173/login`. Startup applies the
 migrations and imports the supplied materials from the repository
 root. Place `legal_annotation_guidelines.pdf`, `chemistry_annotation_guidelines.pdf`, and
 `qualification-answer-keys.json` there, or set `ANNOTATION_MATERIALS_DIR` to their directory.
@@ -27,9 +29,10 @@ and its own `DEMO_QUALIFICATION_KEYS_JSON`.
 
 ## Production
 
-For a private container build, put the same three files inside `annotation-studio/guidelines/`,
-which Docker copies into the runtime image. Alternatively, point `ANNOTATION_MATERIALS_DIR` at
-a mounted directory containing the files. See the [operations guide](docs/OPERATIONS.md).
+Docker generates the standard PDFs at build time. For a private container build, put the key file
+and any custom PDF overrides inside `annotation-studio/guidelines/`. Alternatively, point
+`ANNOTATION_MATERIALS_DIR` at a mounted directory containing the three files.
+See the [operations guide](docs/OPERATIONS.md).
 
 The container and `npm start` apply migrations and create the first administrator when configured.
 Build once with `npm run build` before using `npm start`. The container runs under Litestream when
@@ -41,10 +44,7 @@ configured. The health endpoint is `/api/health`.
 - Each annotator has one active assignment. For EUR-Lex, UN, and Chemistry, select a project and a
   document language in `/admin`, then create or assign accounts under **Annotators**. Several
   reviewers can share an assignment and each sees only their own reviews.
-- Under **Documents**, choose the destination language and import one UTF-8 CSV per language.
-  Include `document`, `question`, and `answer` in any order. The optional `qa_id` column carries your
-  original identifier into administrator exports for the selected language or the whole project.
-  Other columns are ignored. A missing or blank `qa_id` exports as `null`.
+- Under **Documents**, choose the destination language and [import the CSV](#importing-evidence).
   Qualification is per annotator and project. Custom projects support project-only assignments.
 - Annotators can change their own password at `/account/password`; this revokes their other sessions.
   `/admin` → **Annotators** creates and assigns accounts, assigns existing accounts, resets
@@ -59,13 +59,39 @@ configured. The health endpoint is `/api/health`.
 - Disabled accounts cannot sign in and existing sessions stop working. Password resets and account
   erasure revoke sessions.
 
-## Saving guarantees
+## Importing evidence
 
-For all three corpora, comments are required for scores 1–3 and optional for scores 4–5.
-“Cannot assess” requires a choice of missing material or insufficient expertise, plus an explanation.
-For numerical fidelity, “No relevant numbers or references” records score 4 with “not applicable.”
+Use one UTF-8 CSV per language, with up to 500 rows and 10 MB per file.
+Include `document`, `question`, and `evidence` in any order. All three values must be nonempty.
+Copy one continuous passage from the document into `evidence`. Capitalization, punctuation,
+spaces and line breaks must match exactly. Quote fields containing commas, quotes or line breaks
+and double any quotation marks inside a quoted field.
 
-Submitting saves that document immediately. One immutable row stores all eight ratings, criterion
+```csv
+document,question,evidence,qa_id
+"The meeting opened on Monday. It ended on Tuesday.","When did the meeting open?","The meeting opened on Monday.",QA001
+```
+
+The optional `qa_id` and `answer` columns are available only in administrator exports. A missing
+identifier exports as `null` and a missing answer as an empty string. Other columns are ignored.
+Changing only an identifier or answer does not make a repeated document, question and evidence
+combination unique. See [sample files](public/samples).
+
+Earlier imports without evidence remain in the admin list and exports of saved annotations.
+To include those items in the new review queue, import a new file with the evidence column.
+The original reviews remain unchanged.
+
+## Scoring and saving
+
+Reviewers use only the question and evidence to decide whether the passage supplies all, some,
+or none of the requested information. The `evidence_sufficiency` rating stores `yes`, `partially`,
+or `no` in its `score` field. Comments are optional for this rating.
+
+Reviewers independently score search realism, standalone clarity, focus and formulation, and
+linguistic quality from 1 to 5. Comments are required for 1–3 and optional for 4–5.
+“Cannot assess” requires a choice of missing material or insufficient expertise and an explanation.
+
+Submitting saves that document immediately. One immutable row stores all five ratings, criterion
 comments, and the document comment. A unique constraint allows one submission per annotator/document
 and one use of a request ID per annotator. Retries with the same request ID and payload return the
 original receipt; conflicting retries return 409 and never overwrite. The save statement rechecks

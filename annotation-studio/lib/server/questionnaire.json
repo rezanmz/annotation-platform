@@ -1,221 +1,221 @@
 [
   {
     "id": "1",
-    "question": "For an item you can assess, what must you record?",
+    "question": "What do you record for an item you can assess?",
     "options": [
       {
         "value": "A",
-        "label": "One overall 1\u20135 score"
+        "label": "One overall score for the question"
       },
       {
         "value": "B",
-        "label": "Eight scores without reasons"
+        "label": "A 1–5 score for each of the five criteria"
       },
       {
         "value": "C",
-        "label": "Eight 1\u20135 scores, reasons and needed corrections"
+        "label": "One evidence judgment and four question scores"
       },
       {
         "value": "D",
-        "label": "A rewritten question and answer only"
+        "label": "One evidence judgment and a rewritten question"
       }
     ]
   },
   {
     "id": "2",
-    "question": "How should you distinguish scores 4 and 5?",
+    "question": "How do you distinguish a 4 from a 5?",
     "options": [
       {
         "value": "A",
-        "label": "4: fully successful; 5: an explained exceptional strength"
+        "label": "A 4 is fully successful. A 5 has a specific exceptional strength."
       },
       {
         "value": "B",
-        "label": "4: flawed; 5: error-free"
+        "label": "A 4 requires a flaw. A 5 requires correct grammar."
       },
       {
         "value": "C",
-        "label": "4: simple; 5: difficult"
+        "label": "A 4 is for simple questions. A 5 is for difficult ones."
       },
       {
         "value": "D",
-        "label": "4 and 5 mean the same thing"
+        "label": "Both scores mean the same thing."
       }
     ]
   },
   {
     "id": "3",
-    "question": "How should an important unsupported assertion affect scoring?",
+    "question": "Evidence names the topic but gives none of the requested facts. What do you select?",
     "options": [
       {
         "value": "A",
-        "label": "Give every criterion 1"
+        "label": "Yes, because the topic matches"
       },
       {
         "value": "B",
-        "label": "Give Grounding 3 and leave other scores unchanged"
+        "label": "Partially, because the subject appears"
       },
       {
         "value": "C",
-        "label": "Mark every criterion \u201ccannot assess\u201d"
+        "label": "Cannot assess, because the facts are missing"
       },
       {
         "value": "D",
-        "label": "Give Grounding at most 2; judge other criteria separately"
+        "label": "No, because the evidence supplies no requested information"
       }
     ]
   },
   {
     "id": "4",
-    "question": "No relevant numbers or references apply. What do you record for Numerical fidelity?",
+    "question": "When must you add a comment to an evidence sufficiency judgment?",
     "options": [
       {
         "value": "A",
-        "label": "1"
+        "label": "Whenever you select No"
       },
       {
         "value": "B",
-        "label": "4 and \u201cnot applicable\u201d"
+        "label": "Comments are optional for Yes, Partially and No"
       },
       {
         "value": "C",
-        "label": "5"
+        "label": "Whenever you select Partially or No"
       },
       {
         "value": "D",
-        "label": "\u201cCannot assess\u201d"
+        "label": "Every time you make a judgment"
       }
     ]
   },
   {
     "id": "5",
-    "question": "When should you use \u201ccannot assess\u201d?",
+    "question": "When can you select Cannot assess on a question criterion?",
     "options": [
       {
         "value": "A",
-        "label": "The answer is known to be unsupported"
+        "label": "The evidence omits a requested fact."
       },
       {
         "value": "B",
-        "label": "The wording is poor"
+        "label": "The question is poorly worded."
       },
       {
         "value": "C",
-        "label": "Any score would be below 4"
+        "label": "The question would receive a low score."
       },
       {
         "value": "D",
-        "label": "Needed material or expertise is missing; explain why"
+        "label": "Missing material or insufficient expertise prevents judgment. Choose the reason and explain."
       }
     ]
   },
   {
     "id": "6",
-    "question": "What do you use to judge factual support and Linguistic quality, respectively?",
+    "question": "What may you use to judge evidence sufficiency?",
     "options": [
       {
         "value": "A",
-        "label": "Supplied text; the question\u2019s original language"
+        "label": "Only the question and the verbatim evidence provided"
       },
       {
         "value": "B",
-        "label": "Supplied text; an English translation only"
+        "label": "The entire source document"
       },
       {
         "value": "C",
-        "label": "Outside sources; the original language"
+        "label": "The evidence and facts you know about the subject"
       },
       {
         "value": "D",
-        "label": "Outside sources; an English translation only"
+        "label": "The evidence and results from an external search"
       }
     ]
   },
   {
     "id": "7",
-    "question": "When checking whether a question stands on its own, how should you handle missing context?",
+    "question": "How do you check standalone clarity?",
     "options": [
       {
         "value": "A",
-        "label": "Fill it in from the document"
+        "label": "Fill in missing context from the evidence."
       },
       {
         "value": "B",
-        "label": "Assume the most likely subject"
+        "label": "Assume the most likely subject."
       },
       {
         "value": "C",
-        "label": "Judge only the information in the question"
+        "label": "Read the question by itself and check whether the request is clear."
       },
       {
         "value": "D",
-        "label": "Ignore missing context if the grammar is correct"
+        "label": "Check grammar alone."
       }
     ]
   },
   {
     "id": "8",
-    "question": "Before lowering a score because an answer is too long, what should you check?",
+    "question": "A question is clear and well focused, but the evidence is incomplete. How do you score it?",
     "options": [
       {
         "value": "A",
-        "label": "Whether it exceeds a fixed word limit"
+        "label": "Lower every question score."
       },
       {
         "value": "B",
-        "label": "Whether a shorter continuous passage preserves all needed information and qualifications"
+        "label": "Judge evidence sufficiency and each question criterion independently."
       },
       {
         "value": "C",
-        "label": "Whether another answer is shorter"
+        "label": "Select Cannot assess for all four question criteria."
       },
       {
         "value": "D",
-        "label": "Whether technical terms can be removed"
+        "label": "Raise the evidence judgment because the question is clear."
       }
     ]
   },
   {
     "id": "9",
-    "question": "What should a useful explanation of a score include?",
+    "question": "What should you write for a question score of 1, 2 or 3?",
     "options": [
       {
         "value": "A",
-        "label": "The score number repeated in words"
+        "label": "A restatement of the score"
       },
       {
         "value": "B",
-        "label": "A general impression such as \u201cgood\u201d or \u201cbad\u201d"
+        "label": "A general impression such as “poor”"
       },
       {
         "value": "C",
-        "label": "A specific strength or problem relevant to that criterion"
+        "label": "A comment identifying the specific issue for that criterion"
       },
       {
         "value": "D",
-        "label": "A comparison with the previous item"
+        "label": "Nothing, unless the evidence is incomplete"
       }
     ]
   },
   {
     "id": "10",
-    "question": "What should you do when an answer provides only part of the requested information?",
+    "question": "The question asks for two facts. The evidence gives only the first. What do you select?",
     "options": [
       {
         "value": "A",
-        "label": "Give full marks because the supplied facts are correct"
+        "label": "Yes, because one fact is clear"
       },
       {
         "value": "B",
-        "label": "Identify what is missing and lower the affected scores appropriately"
+        "label": "Partially, because one requested fact is missing"
       },
       {
         "value": "C",
-        "label": "Give every criterion 1"
+        "label": "No, because both facts are required"
       },
       {
         "value": "D",
-        "label": "Use \u201ccannot assess\u201d for every criterion"
+        "label": "Cannot assess, because the evidence is incomplete"
       }
     ]
   }

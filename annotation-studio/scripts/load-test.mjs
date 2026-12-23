@@ -14,8 +14,8 @@ if (!base || !adminEmail || !adminPassword || answers.length !== 10) {
 }
 const stamp = Date.now().toString(36);
 const documentId = `load-${stamp}`;
-const criteria = ["grounding", "precision", "numerical_fidelity", "search_realism", "standalone_clarity", "information_value", "focus_formulation", "linguistic_quality"];
-const ratings = criteria.map((criterionId) => ({ criterionId, score: 4, comment: "" }));
+const criteria = ["evidence_sufficiency", "search_realism", "standalone_clarity", "focus_formulation", "linguistic_quality"];
+const ratings = criteria.map((criterionId) => ({ criterionId, score: criterionId === "evidence_sufficiency" ? "yes" : 4, comment: "" }));
 
 async function post(path, body, cookie) {
   const response = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
@@ -26,7 +26,7 @@ function fail(step, detail) { console.error(JSON.stringify({ ok: false, step, de
 
 const admin = await post("/api/auth/login", { email: adminEmail, password: adminPassword });
 if (admin.status !== 200) fail("admin-login", admin.status);
-const imported = await post("/api/admin", { action: "importDocuments", projectId, language, documents: [{ id: documentId, title: `Load test ${stamp}`, source: `Concurrent load-test source ${stamp}.`, question: `Is this load test ${stamp}?`, answer: `Yes, ${stamp}.` }] }, admin.cookie);
+const imported = await post("/api/admin", { action: "importDocuments", projectId, language, documents: [{ id: documentId, title: `Load test ${stamp}`, source: `Concurrent load-test source ${stamp}.`, question: `Is this load test ${stamp}?`, evidence: `Concurrent load-test source ${stamp}.` }] }, admin.cookie);
 if (imported.status !== 200) fail("import", imported.data);
 
 const created = await Promise.all(Array.from({ length: users }, (_, index) => post("/api/admin", {

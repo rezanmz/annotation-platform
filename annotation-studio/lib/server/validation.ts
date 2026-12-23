@@ -1,8 +1,11 @@
-import { isCannotAssessReason, requiresComment, type CannotAssessReason } from "../scoring";
+import { CRITERIA } from "../guidelines";
+import { EVIDENCE_CRITERION, isCannotAssessReason, requiresComment, validScore, type CannotAssessReason, type RatingScore } from "../scoring";
 
-export const CRITERION_IDS = ["grounding", "precision", "numerical_fidelity", "search_realism", "standalone_clarity", "information_value", "focus_formulation", "linguistic_quality"] as const;
+export const CRITERION_IDS = CRITERIA.map(criterion => criterion.id);
+// Only used when comparing a retry with an immutable, pre-evidence submission.
+const LEGACY_IDS = ["grounding", "precision", "numerical_fidelity", "search_realism", "standalone_clarity", "information_value", "focus_formulation", "linguistic_quality"];
 export type Domain = "legal" | "chemistry";
-export type Rating = { criterionId: string; score: number | null; comment: string; cannotAssessReason?: CannotAssessReason };
+export type Rating = { criterionId: string; score: RatingScore; comment: string; cannotAssessReason?: CannotAssessReason };
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -21,14 +24,18 @@ export function validId(value: unknown, label = "ID"): string {
   return id;
 }
 export function validateSubmission(body: Record<string, unknown>, replay: boolean) {
-  if (!Array.isArray(body.ratings) || body.ratings.length !== CRITERION_IDS.length) throw new ApiError(400, "All eight criteria must be graded.");
+  const ratings = body.ratings;
+  const ids = replay && Array.isArray(ratings) && ratings.length === LEGACY_IDS.length ? LEGACY_IDS : CRITERION_IDS;
+  if (!Array.isArray(ratings) || ratings.length !== ids.length) throw new ApiError(400, "Complete the evidence check and all four question ratings.");
   const byId = new Map<string, Rating>();
-  for (const entry of body.ratings) {
+  for (const entry of ratings) {
     const row = object(entry);
     const criterionId = string(row.criterionId, "Criterion", 100);
-    if (!CRITERION_IDS.includes(criterionId as typeof CRITERION_IDS[number]) || byId.has(criterionId)) throw new ApiError(400, "Each criterion must appear exactly once.");
+    if (!ids.includes(criterionId) || byId.has(criterionId)) throw new ApiError(400, "Each criterion must appear exactly once.");
     const score = row.score;
-    if (score !== null && (typeof score !== "number" || !Number.isInteger(score) || score < 1 || score > 5)) throw new ApiError(400, "Scores must be whole numbers from 1 to 5, or cannot assess.");
+    if (!validScore(criterionId, score)) throw new ApiError(400, criterionId === EVIDENCE_CRITERION
+      ? "Choose Yes, Partially or No for evidence sufficiency."
+      : "Question scores must be whole numbers from 1 to 5, or Cannot assess.");
     const comment = row.comment === undefined ? "" : string(row.comment, "Criterion explanation", 10000, true);
     if (requiresComment(score) && !comment) throw new ApiError(400, "Add an explanation for scores 1–3 and for Cannot assess.");
     const rating: Rating = { criterionId, score, comment };
@@ -38,7 +45,7 @@ export function validateSubmission(body: Record<string, unknown>, replay: boolea
     }
     byId.set(criterionId, rating);
   }
-  return { ratings: CRITERION_IDS.map((id) => byId.get(id)!), comment: body.comment === undefined ? "" : string(body.comment, "Document comment", 20000, true) };
+  return { ratings: ids.map((id) => byId.get(id)!), comment: body.comment === undefined ? "" : string(body.comment, "Document comment", 20000, true) };
 }
 export function validateAnswers(value: unknown): Record<string, string> {
   const input = object(value);

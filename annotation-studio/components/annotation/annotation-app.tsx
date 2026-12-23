@@ -9,7 +9,10 @@ import {
   SlidersHorizontal, Sparkles, X,
 } from 'lucide-react';
 import { CRITERIA, QUESTIONS } from '@/lib/guidelines';
-import { cannotAssessReasons, isCannotAssessReason, requiresComment, type CannotAssessReason } from '@/lib/scoring';
+import {
+  EVIDENCE_CRITERION, cannotAssessReasons, evidenceChoices, isCannotAssessReason, requiresComment,
+  validScore, type CannotAssessReason, type RatingScore,
+} from '@/lib/scoring';
 import { assignmentName, contentLanguage, type Language } from '@/lib/languages';
 import { SAMPLE_DOCUMENTS } from '@/lib/sample-documents';
 import SignOutButton from '@/components/auth/sign-out-button';
@@ -18,9 +21,9 @@ import Onboarding, { OnboardingSteps, type Qualification, type TestQuestion } fr
 type AssignedProject = { id: string; name: string; domain: string; description: string; language: Language | null };
 type Project = AssignedProject & { total: number; submitted: number; qualified: boolean; qualificationReady: boolean };
 type Session = { user: { id: string; name: string; email: string } | null; isAdmin: boolean; projects: Project[]; configured: boolean; authMode: 'local' | 'chatgpt'; demoEnabled?: boolean };
-type Rating = { criterionId: string; score: number | null | undefined; comment: string; cannotAssessReason?: CannotAssessReason };
+type Rating = { criterionId: string; score: RatingScore | undefined; comment: string; cannotAssessReason?: CannotAssessReason };
 type Receipt = { id: string; savedAt: string; requestId: string; ratings?: Rating[]; comment?: string };
-type AnnotationDoc = { id: string; title: string; source: string; question: string; answer: string; submission?: Receipt };
+type AnnotationDoc = { id: string; title: string; source: string; question: string; evidence: string; submission?: Receipt };
 type DocList = { id: string; title: string; submitted: boolean };
 type ProjectData = { project: AssignedProject; documents: DocList[]; qualification: Qualification; questions: TestQuestion[] };
 type Draft = { ratings: Rating[]; comment: string; requestId: string; pending?: boolean };
@@ -32,7 +35,7 @@ const DEMO_PROJECTS: Project[] = [
   { id: 'chemistry', name: 'Chemistry', domain: 'chemistry', language: 'en', description: 'Scientific literature & research', total: 3, submitted: 0, qualified: false, qualificationReady: true },
 ];
 const DEMO_DOCS: Record<string, AnnotationDoc[]> = SAMPLE_DOCUMENTS;
-const DEMO_PROGRESS_KEY = 'annotation-demo-onboarding:v2';
+const DEMO_PROGRESS_KEY = 'annotation-demo-onboarding:v3';
 const newDemoQualification = (): Qualification => ({ passed: false, ready: true, version: 'demo', guidelineRead: false, guidelineReadAt: null, passedAt: null });
 const SCORE_NAMES = ['Unacceptable', 'Major issues', 'Needs improvement', 'Fully successful', 'Exceptional'];
 
@@ -58,8 +61,7 @@ async function api<T>(path: string, body?: unknown, expectedActor?: string): Pro
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 const blankDraft = (): Draft => ({ ratings: [], comment: '', requestId: crypto.randomUUID() });
 function draftKey(userId: string, project: AssignedProject, documentId: string) {
-  if (!project.language) return `annotation-draft:v1:${userId}:${project.id}:${documentId}`;
-  return `annotation-draft:v2:${JSON.stringify([userId, project.id, project.language, documentId])}`;
+  return `annotation-draft:v3:${JSON.stringify([userId, project.id, project.language, documentId])}`;
 }
 function ProjectIcon({ id, size = 19 }: { id: string; size?: number }) {
   return id === 'chemistry' ? <FlaskConical size={size} /> : id === 'un' ? <Globe2 size={size} /> : <Scale size={size} />;
@@ -98,7 +100,6 @@ export default function AnnotationApp() {
   const projects = demo ? DEMO_PROJECTS.map(p => ({ ...p, qualified: !!demoProgress[p.id]?.passed, submitted: Object.keys(demoReceipts).filter(key => key.startsWith(`${p.id}:`)).length })) : session?.projects || [];
   const user = demo ? { id: 'demo', name: 'Demo annotator', email: 'Sample workspace' } : session?.user;
   const cacheKey = project && doc && user ? draftKey(user.id, project, doc.id) : null;
-  const completedRatings = draft?.ratings.filter(r => r.score !== undefined).length || 0;
   const activeIndex = projectData?.documents.findIndex(item => item.id === doc?.id) ?? -1;
   const currentQuestions = projectData?.questions || [];
   const signInPath = session?.authMode === 'chatgpt' ? '/signin-with-chatgpt?return_to=/' : '/login';
@@ -286,18 +287,17 @@ export default function AnnotationApp() {
     const existing = draft.ratings.find(r => r.criterionId === id);
     const updated = { criterionId: id, score: undefined, comment: '', ...existing, ...change };
     if (updated.score !== null) delete updated.cannotAssessReason;
-    if (id === 'numerical_fidelity' && existing?.score === 4 && existing.comment === 'not applicable' && updated.score !== 4) updated.comment = '';
     setDraft({ ...draft, ratings: [...draft.ratings.filter(r => r.criterionId !== id), updated] }); setDirty(true); setError('');
   }
   const invalidRatings = CRITERIA.filter(c => {
     const rating = draft?.ratings.find(r => r.criterionId === c.id);
-    return !rating || rating.score === undefined || (requiresComment(rating.score) && !rating.comment.trim())
+    return !rating || !validScore(c.id, rating.score) || (requiresComment(rating.score) && !rating.comment.trim())
       || (rating.score === null && !isCannotAssessReason(rating.cannotAssessReason));
   });
 
   async function submit() {
     if (!draft || !doc || !project || saving || receipt || sessionExpired) return;
-    if (!draft.pending && invalidRatings.length) { setError(`Complete the scores and required reasons for ${invalidRatings.map(c => c.name).join(', ')}.`);
+    if (!draft.pending && invalidRatings.length) { setError(`Complete the ratings and required comments for ${invalidRatings.map(c => c.name).join(', ')}.`);
       document.getElementById(`criterion-${invalidRatings[0].id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return; }
     const pendingDraft = { ...draft, pending: true };
@@ -375,69 +375,111 @@ export default function AnnotationApp() {
             <div className="page-heading"><div><div className="eyebrow">A CLOSER LOOK MAKES THE DIFFERENCE</div><h1>Your annotation workspace<span className="heading-dot">.</span></h1><p>Thoughtful review. Reliable research. One document at a time.</p></div><span className="heading-art"><ClipboardCheck size={34} strokeWidth={1.25} /></span></div>
             <div className="overview-stats"><div><span className="stat-icon"><LayoutGrid size={19} /></span><div><strong>{projects.length.toString().padStart(2, '0')}</strong><span>Assigned projects</span></div></div><div><span className="stat-icon"><FileCheck2 size={19} /></span><div><strong>{projects.reduce((sum, p) => sum + p.submitted, 0).toString().padStart(2, '0')}</strong><span>{demo ? 'Previewed documents' : 'Submitted documents'}</span></div></div><div><span className="stat-icon"><ShieldCheck size={19} /></span><div><strong>Just you</strong><span>Your ratings remain private</span></div></div></div>
             <div className="section-heading"><h2>My projects <span>{projects.length}</span></h2><span>Only projects assigned to you appear here</span></div>
-            {projects.length ? <div className="project-grid">{projects.map(p => <button key={p.id} className="project-card" onClick={() => openProject(p)}><span className={`project-card-icon ${p.id}`}><ProjectIcon id={p.id} size={26} /></span><span className="project-domain">{p.domain === 'chemistry' ? 'CHEMISTRY' : 'LEGAL RESEARCH'}</span><h3>{assignmentName(p)}</h3><p>{p.description}</p><div className="project-card-progress"><span>{p.submitted} of {p.total} documents</span><span>{p.total ? Math.round(p.submitted / p.total * 100) : 0}%</span></div><div className="progress-track"><span style={{ width: `${p.total ? p.submitted / p.total * 100 : 0}%` }} /></div><div className="project-card-footer"><span>{p.qualified ? 'Continue annotation' : 'Complete qualification'}</span><ArrowRight size={17} /></div></button>)}</div> : <div className="welcome-card"><div className="welcome-icon"><BookOpen size={31} strokeWidth={1.3} /></div><h2>{user ? 'Your next project starts here' : 'Good research starts with a careful read.'}</h2><p>{user ? 'Your project administrator will assign your projects. Each project begins with its guideline and a short qualification test.' : 'Sign in to access your assigned projects, read the guidelines, and evaluate generated questions and answers in a focused workspace.'}</p><div className="welcome-actions">{!user && <a className="button" href={signInPath} target="_top">Sign in to your workspace <ArrowRight size={16} /></a>}{session?.isAdmin && <a className="button" href="/admin">Set up your projects <ArrowRight size={16} /></a>}{session?.demoEnabled && <a className="button button-secondary" href="/?demo=1">Explore a sample workspace <ArrowRight size={16} /></a>}</div>{!session.configured && <p className="setup-caption">Administrator setup is required before projects can be assigned.</p>}</div>}
-            <div className="workflow-note"><div><span>01</span><strong>Read & qualify</strong><p>Read your domain guidelines and answer every test question correctly.</p></div><div><span>02</span><strong>Review with care</strong><p>Assess the source, question, and answer using eight distinct criteria.</p></div><div><span>03</span><strong>Submit each document</strong><p>Each submission is saved individually. Wait for the server confirmation.</p></div></div>
+            {projects.length ? <div className="project-grid">{projects.map(p => <button key={p.id} className="project-card" onClick={() => openProject(p)}><span className={`project-card-icon ${p.id}`}><ProjectIcon id={p.id} size={26} /></span><span className="project-domain">{p.domain === 'chemistry' ? 'CHEMISTRY' : 'LEGAL RESEARCH'}</span><h3>{assignmentName(p)}</h3><p>{p.description}</p><div className="project-card-progress"><span>{p.submitted} of {p.total} documents</span><span>{p.total ? Math.round(p.submitted / p.total * 100) : 0}%</span></div><div className="progress-track"><span style={{ width: `${p.total ? p.submitted / p.total * 100 : 0}%` }} /></div><div className="project-card-footer"><span>{p.qualified ? 'Continue annotation' : 'Complete qualification'}</span><ArrowRight size={17} /></div></button>)}</div> : <div className="welcome-card"><div className="welcome-icon"><BookOpen size={31} strokeWidth={1.3} /></div><h2>{user ? 'Your next project starts here' : 'Good research starts with a careful read.'}</h2><p>{user ? 'Your project administrator will assign your projects. Each project begins with its guideline and a short qualification test.' : 'Sign in to access your assigned projects, read the guidelines, and review questions and supporting evidence.'}</p><div className="welcome-actions">{!user && <a className="button" href={signInPath} target="_top">Sign in to your workspace <ArrowRight size={16} /></a>}{session?.isAdmin && <a className="button" href="/admin">Set up your projects <ArrowRight size={16} /></a>}{session?.demoEnabled && <a className="button button-secondary" href="/?demo=1">Explore a sample workspace <ArrowRight size={16} /></a>}</div>{!session.configured && <p className="setup-caption">Administrator setup is required before projects can be assigned.</p>}</div>}
+            <div className="workflow-note"><div><span>01</span><strong>Read & qualify</strong><p>Read your domain guidelines and answer every test question correctly.</p></div><div><span>02</span><strong>Review with care</strong><p>Check whether the evidence answers the question, then rate the question itself.</p></div><div><span>03</span><strong>Submit each document</strong><p>Each submission is saved individually. Wait for the server confirmation.</p></div></div>
           </> : (view === 'guidelines' || view === 'qualification') && project && projectData ? <Onboarding project={project} qualification={projectData.qualification} mode={view} demo={demo} questions={currentQuestions} checked={guidelineChecked} setChecked={setGuidelineChecked} answers={answers} setAnswer={(id, value) => setAnswers(previous => ({ ...previous, [id]: value }))} result={testResult} acknowledging={acknowledging} testing={testBusy} checkingAvailability={checkingAvailability} onCheckAvailability={checkTestAvailability} onContinue={acknowledgeGuideline} onSubmitTest={submitTest} onBack={() => navigate('guidelines')} onStart={() => openProject(project)} /> : view === 'submissions' && project ? <>
             <div className="page-heading compact-heading"><div><div className="eyebrow">{assignmentName(project).toUpperCase()} · YOUR WORK</div><h1>Every review, accounted for.</h1><p>{demo ? 'Preview submissions from this demo session.' : 'These are your own submitted annotations. Other annotators’ ratings are private.'}</p></div></div><div className="white-card submission-list"><div className="section-heading"><h2>My submissions</h2><span>{projectData?.documents.filter(d => d.submitted).length || 0} documents</span></div>{projectData?.documents.filter(d => d.submitted).length ? projectData.documents.filter(d => d.submitted).map(d => <button className="submission-row" key={d.id} onClick={() => openDocument(d)}><span className="submission-check"><CheckCircle2 size={20} /></span><div><strong {...contentLanguage(project.language)}>{d.title}</strong><small>{d.id}</small></div><span>{demo ? 'Previewed' : 'Submitted'}</span><ArrowRight size={17} /></button>) : <div className="empty-state"><FileCheck2 size={32} strokeWidth={1.2} /><h3>No submissions yet</h3><p>Submit your first document to see its saved annotation here.</p><button className="button button-secondary" onClick={() => navigate('workspace')}>Back to workspace <ArrowRight size={15} /></button></div>}</div>
           </> : project && !projectData?.qualification.passed ? <div className="empty-state"><LockKeyhole size={32} /><h2>Start with the guideline</h2><p>Complete the qualification test to unlock this project’s documents.</p><button className="button" onClick={() => setView(projectData?.qualification.guidelineRead ? 'qualification' : 'guidelines')}>Continue onboarding <ArrowRight size={16} /></button></div> : doc && draft && project ? <>
             <OnboardingSteps current={3} guidelineRead={true} passed={true} />
-            <div className="annotation-heading"><div><div className="eyebrow"><span className={`project-dot ${project.id}`} />{assignmentName(project).toUpperCase()}<span className="eyebrow-divider">/</span>QUALITY EVALUATION</div><h1>A thoughtful review starts here.</h1><p>Read the context. Evaluate the question and answer. Make every score count.</p></div><button className="button button-secondary guideline-button" onClick={() => navigate('guidelines')}><BookOpen size={16} />Annotation guide <ArrowRight size={14} /></button></div>
+            <div className="annotation-heading"><div><div className="eyebrow"><span className={`project-dot ${project.id}`} />{assignmentName(project).toUpperCase()}<span className="eyebrow-divider">/</span>QUALITY EVALUATION</div><h1>Review the question and evidence</h1><p>Use only the quoted passage to decide whether the question can be answered.</p></div><button className="button button-secondary guideline-button" onClick={() => navigate('guidelines')}><BookOpen size={16} />Annotation guide <ArrowRight size={14} /></button></div>
             <div className="document-toolbar"><div className="document-counter"><FileText size={18} /><strong>Document {String(activeIndex + 1).padStart(2, '0')}</strong><span>of {String(projectData?.documents.length || 0).padStart(2, '0')}</span><span className="toolbar-divider" /><span className="doc-id">{doc.id}</span></div><div className="document-toolbar-right"><span className={`document-status ${receipt ? 'status-saved' : ''}`}>{receipt ? <CheckCircle2 size={14} /> : <span className="status-dot" />}{receipt ? (demo ? 'Preview complete' : 'Submitted') : draft.pending ? 'Save unconfirmed' : dirty ? 'Unsubmitted changes' : 'Ready for review'}</span><button className="icon-button bordered" aria-label="Previous document" disabled={activeIndex <= 0 || saving} onClick={() => projectData && openDocument(projectData.documents[activeIndex - 1])}><ArrowLeft size={15} /></button><button className="icon-button bordered" aria-label="Next document" disabled={!projectData || activeIndex >= projectData.documents.length - 1 || saving} onClick={() => projectData && openDocument(projectData.documents[activeIndex + 1])}><ArrowRight size={15} /></button></div></div>
-            <div className="annotation-layout"><section className="document-column" aria-label="Document to evaluate"><article className="source-card"><div className="card-label"><span><span className="label-square"><FileText size={14} /></span>SOURCE TEXT</span><span className="subtle-badge">{isChemistry ? 'Research excerpt' : 'Document excerpt'}</span></div><h2 {...contentLanguage(project.language)}>{doc.title}</h2>{demo && <p className="sample-disclaimer">Illustrative sample · not an original source document</p>}<div className="source-text" {...contentLanguage(project.language)}>{doc.source.split('\n\n').map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div><div className="source-footer"><BookOpen size={13} />Use this text as the basis for your evaluation.</div></article><section className="qa-card"><div className="qa-label"><span className="qa-letter">Q</span><span>GENERATED QUESTION</span><span className="generated-badge"><Sparkles size={11} />Generated</span></div><p className="question-text" {...contentLanguage(project.language)}>{doc.question}</p><div className="qa-divider" /><div className="qa-label answer-label"><span className="qa-letter">A</span><span>GENERATED ANSWER</span></div><p className="answer-text" {...contentLanguage(project.language)}>{doc.answer}</p></section><div className="reading-tip"><span className="tip-icon"><CircleHelp size={17} /></span><p><strong>Judge each criterion independently.</strong> A strong answer on one dimension can still need improvement on another.</p></div></section>
-            <section className="evaluation-column" aria-label="Annotation form"><div className="evaluation-card"><div className="evaluation-heading"><div><h2>Quality assessment <span>8 criteria</span></h2><p>Score each criterion from 1 to 5.</p></div><button className="icon-button" aria-label="Show scoring scale" title="Scoring scale" onClick={() => setShowScale(!showScale)}><CircleHelp size={18} /></button></div>{showScale && <div className="score-guide">{SCORE_NAMES.map((label, index) => <div key={label}><strong>{index + 1}</strong><span>{label}</span></div>)}<p>A 4 is fully successful. Reserve 5 for an exceptional strength you can explain.</p></div>}<div className="score-reminder"><MessageSquare size={14} /><span>Explain scores 1–3. Comments are optional for 4 and 5.</span></div><div className="criteria-list">{CRITERIA.map((criterion, index) => {
-              const rating = draft.ratings.find(r => r.criterionId === criterion.id);
-              const needsComment = requiresComment(rating?.score);
-              const commentOpen = needsComment || expanded.includes(criterion.id) || !!rating?.comment;
-              const description = isChemistry ? criterion.chemistryDescription || criterion.description : criterion.description;
-              const hasScore = rating?.score !== undefined;
-              return <fieldset className={`criterion ${hasScore ? 'criterion-scored' : ''}`} key={criterion.id}
-                id={`criterion-${criterion.id}`} disabled={saving || !!receipt || draft.pending}>
-                <legend><span className="criterion-number">{String(index + 1).padStart(2, '0')}</span><span>{criterion.name}</span>
-                  <button className="criterion-help" type="button" title={description} aria-label={`Read guidance for ${criterion.name}`}
-                    aria-expanded={helpCriterion === criterion.id} onClick={() => setHelpCriterion(helpCriterion === criterion.id ? null : criterion.id)}><CircleHelp size={13} /></button>
-                  {hasScore && <Check size={13} className="criterion-check" />}
-                </legend>
-                <p className="criterion-description">{criterion.question}</p>
-                {helpCriterion === criterion.id && <p className="criterion-guidance">{description}</p>}
-                <div className="rating-line">
-                  <div className="score-options" role="radiogroup" aria-label={`${criterion.name} score`}>
-                    {[1, 2, 3, 4, 5].map(score => <label key={score} className={`score-option ${rating?.score === score ? 'selected' : ''} ${rating?.score === score && score <= 3 ? 'low-score' : ''}`} title={`${score} — ${SCORE_NAMES[score - 1]}`}>
-                      <input type="radio" name={`rating-${criterion.id}`} value={score} checked={rating?.score === score}
-                        onChange={() => updateRating(criterion.id, { score })} /><span>{score}</span>
-                    </label>)}
-                  </div>
-                  <button type="button" className={`cannot-assess ${rating?.score === null ? 'selected' : ''}`}
-                    title="Use only when missing material or insufficient expertise prevents judgment"
-                    aria-pressed={rating?.score === null} onClick={() => updateRating(criterion.id, { score: null })}>Cannot assess</button>
-                  <button type="button" className={`comment-toggle ${commentOpen ? 'is-open' : ''}`} title="Add a criterion comment" aria-label={`Comment on ${criterion.name}`}
-                    aria-expanded={commentOpen} onClick={() => setExpanded(prev => prev.includes(criterion.id) ? prev.filter(id => id !== criterion.id) : [...prev, criterion.id])}><MessageSquare size={15} /></button>
+            <div className="annotation-layout">
+              <section className="document-column" aria-label="Question and evidence">
+                <section className="qa-card">
+                  <div className="qa-label"><span className="qa-letter">Q</span>GENERATED QUESTION</div>
+                  <p className="question-text" {...contentLanguage(project.language)}>{doc.question}</p>
+                  <div className="qa-divider" />
+                  <div className="qa-label evidence-label"><span className="qa-letter">E</span>EVIDENCE</div>
+                  <blockquote className="evidence-text" {...contentLanguage(project.language)}>{doc.evidence}</blockquote>
+                </section>
+                <div className="reading-tip">
+                  <span className="tip-icon"><CircleHelp size={17} /></span>
+                  <p><strong>Judge each criterion independently.</strong> A good question can have incomplete evidence. Leave gaps in the passage unfilled, even if you know the answer.</p>
                 </div>
-                {criterion.id === 'numerical_fidelity' && <label className="na-option">
-                  <input type="checkbox" checked={rating?.score === 4 && rating.comment.toLowerCase() === 'not applicable'}
-                    onChange={event => updateRating(criterion.id, { score: 4, comment: event.target.checked ? 'not applicable' : '' })} />No relevant numbers or references (score 4)
-                </label>}
-                {commentOpen && <div className="criterion-comment">
-                  {rating?.score === null && (!receipt || rating.cannotAssessReason) && <>
-                    <label htmlFor={`basis-${criterion.id}`}>What prevents assessment?<span>Required</span></label>
-                    <select id={`basis-${criterion.id}`} required value={rating.cannotAssessReason ?? ''}
-                      onChange={event => {
-                        const reason = event.target.value;
-                        if (isCannotAssessReason(reason)) updateRating(criterion.id, { cannotAssessReason: reason });
-                      }}>
-                      <option value="" disabled>Choose a reason</option>
-                      {Object.entries(cannotAssessReasons).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                    </select>
-                  </>}
-                  <label htmlFor={`comment-${criterion.id}`}>{rating?.score === null ? 'Which material or expertise is missing?' : needsComment ? 'What needs to be improved?' : 'Comment on this score'}
-                    <span>{needsComment ? 'Required' : 'Optional'}</span>
-                  </label>
-                  <textarea dir="auto" id={`comment-${criterion.id}`} required={needsComment} value={rating?.comment || ''} rows={2}
-                    placeholder="Explain your reasoning…" onChange={event => updateRating(criterion.id, { comment: event.target.value })} maxLength={10000} />
-                </div>}
-              </fieldset>;
-            })}</div><div className="document-comment"><label htmlFor="document-comment"><MessageSquare size={15} />Overall document comment <span>Optional</span></label><textarea dir="auto" id="document-comment" placeholder="Anything else we should know about this question–answer pair?" rows={3} value={draft.comment} maxLength={20000} disabled={saving || !!receipt || draft.pending} onChange={event => { setDraft({ ...draft, comment: event.target.value }); setDirty(true); }} /></div></div>
-            <div className={`submission-panel ${receipt ? 'submission-panel-saved' : ''}`}><div className="submission-progress"><span>{receipt ? <CheckCircle2 size={19} /> : <ShieldCheck size={19} />}</span><div><strong>{receipt ? demo ? 'Demo preview complete' : 'Saved to server' : draft.pending ? 'Save awaiting confirmation' : `${completedRatings} of 8 criteria scored`}</strong><p>{receipt ? `${new Date(receipt.savedAt).toLocaleString()}${demo ? ' · not a real submission' : ''}` : draft.pending ? 'Your answers are held unchanged. Retry safely to confirm.' : 'Submit saves this document immediately.'}</p></div>{receipt && <span className="receipt-label" title={receipt.id}>Receipt {receipt.id.slice(0, 8)}</span>}</div>{receipt ? <button className="button submit-button" disabled={!projectData || activeIndex >= projectData.documents.length - 1} onClick={() => projectData && openDocument(projectData.documents[activeIndex + 1])}>{activeIndex >= (projectData?.documents.length || 0) - 1 ? 'Last document reviewed' : 'Continue to next document'}<ArrowRight size={17} /></button> : <button className="button submit-button" disabled={saving || sessionExpired} onClick={submit}>{saving ? <Loader2 size={17} className="spin" /> : <CheckCheck size={17} />}{saving ? 'Saving your annotation…' : demo ? 'Preview submission' : draft.pending ? 'Retry & confirm save' : 'Submit annotation'}{!saving && <ArrowRight size={17} />}</button>}<p className="save-assurance">{receipt ? demo ? 'Demo previews are cleared when you reload this page.' : 'Your submitted review is locked to preserve the saved record.' : 'Wait for confirmation before continuing to the next document.'}</p></div></section></div>
-          </> : <div className="empty-state"><FileText size={35} strokeWidth={1.2} /><h2>No documents to review yet</h2><p>Your administrator can import the question–answer dataset for this project.</p></div>}
+                <details key={doc.id} className="source-card">
+                  <summary><FileText size={15} />Full document for reference<ChevronDown size={15} /></summary>
+                  <h2 {...contentLanguage(project.language)}>{doc.title}</h2>
+                  {demo && <p className="sample-disclaimer">Illustrative sample</p>}
+                  <p className="source-text" {...contentLanguage(project.language)}>{doc.source}</p>
+                </details>
+              </section>
+              <section className="evaluation-column" aria-label="Annotation form">
+                <div className="evaluation-card">
+                  <div className="evaluation-heading">
+                    <div><h2>Quality assessment <span>{CRITERIA.length} criteria</span></h2>
+                      <p>Check the evidence, then score each aspect of the question from 1 to 5.</p>
+                    </div>
+                    <button className="icon-button" aria-label="Show scoring scale" aria-expanded={showScale} title="Scoring scale" onClick={() => setShowScale(!showScale)}><CircleHelp size={16} /></button>
+                  </div>
+                  {showScale && <div className="score-guide">
+                    {SCORE_NAMES.map((label, index) => <div key={label}><strong>{index + 1}</strong><span>{label}</span></div>)}
+                    <p>A 4 is fully successful. Reserve 5 for an exceptional strength you can explain.</p>
+                  </div>}
+                  <div className="score-reminder"><MessageSquare size={14} /><span>Explain scores 1–3 and “Cannot assess”. All other comments are optional.</span></div>
+                  <div className="criteria-list">{CRITERIA.map((criterion, index) => {
+                    const isEvidence = criterion.id === EVIDENCE_CRITERION;
+                    const rating = draft.ratings.find(r => r.criterionId === criterion.id);
+                    const needsComment = requiresComment(rating?.score);
+                    const commentOpen = needsComment || expanded.includes(criterion.id) || !!rating?.comment;
+                    const description = isChemistry ? criterion.chemistryDescription || criterion.description : criterion.description;
+                    const hasScore = validScore(criterion.id, rating?.score);
+                    return <fieldset className={`criterion ${hasScore ? 'criterion-scored' : ''}`} key={criterion.id}
+                      id={`criterion-${criterion.id}`} disabled={saving || !!receipt || draft.pending}>
+                      <legend><span className="criterion-number">{String(index + 1).padStart(2, '0')}</span><span>{criterion.name}</span>
+                        <button className="criterion-help" type="button" title={description} aria-label={`Read guidance for ${criterion.name}`}
+                          aria-expanded={helpCriterion === criterion.id} onClick={() => setHelpCriterion(helpCriterion === criterion.id ? null : criterion.id)}><CircleHelp size={13} /></button>
+                        {hasScore && <Check size={13} className="criterion-check" />}
+                      </legend>
+                      <p className="criterion-description">{criterion.question}</p>
+                      {helpCriterion === criterion.id && <p className="criterion-guidance">{description}</p>}
+                      <div className="rating-line">
+                        {isEvidence ? (
+                          <div className="score-options evidence-options" role="radiogroup" aria-label={criterion.name}>
+                            {evidenceChoices.map(({ value, label, detail }) => (
+                              <label key={value} className={`score-option ${rating?.score === value ? 'selected' : ''}`}>
+                                <input type="radio" name={criterion.id} value={value} aria-label={label} checked={rating?.score === value}
+                                  onChange={() => updateRating(criterion.id, { score: value })} />
+                                <span>{label}<small>{detail}</small></span>
+                              </label>
+                            ))}
+                          </div>
+                        ) : <>
+                          <div className="score-options" role="radiogroup" aria-label={`${criterion.name} score`}>
+                            {[1, 2, 3, 4, 5].map(score => <label key={score} className={`score-option ${rating?.score === score ? 'selected' : ''} ${rating?.score === score && score <= 3 ? 'low-score' : ''}`} title={`${score} — ${SCORE_NAMES[score - 1]}`}>
+                              <input type="radio" name={criterion.id} value={score} checked={rating?.score === score}
+                                onChange={() => updateRating(criterion.id, { score })} /><span>{score}</span>
+                            </label>)}
+                          </div>
+                          <button type="button" className={`cannot-assess ${rating?.score === null ? 'selected' : ''}`}
+                            title="Use only when missing material or insufficient expertise prevents judgment"
+                            aria-pressed={rating?.score === null} onClick={() => updateRating(criterion.id, { score: null })}>Cannot assess</button>
+                        </>}
+                        <button type="button" className={`comment-toggle ${commentOpen ? 'is-open' : ''}`} title="Add a criterion comment" aria-label={`Comment on ${criterion.name}`}
+                          aria-expanded={commentOpen} onClick={() => setExpanded(prev => prev.includes(criterion.id) ? prev.filter(id => id !== criterion.id) : [...prev, criterion.id])}><MessageSquare size={15} /></button>
+                      </div>
+                      {commentOpen && <div className="criterion-comment">
+                        {rating?.score === null && (!receipt || rating.cannotAssessReason) && <>
+                          <label htmlFor={`basis-${criterion.id}`}>What prevents assessment?<span>Required</span></label>
+                          <select id={`basis-${criterion.id}`} required value={rating.cannotAssessReason ?? ''}
+                            onChange={event => {
+                              const reason = event.target.value;
+                              if (isCannotAssessReason(reason)) updateRating(criterion.id, { cannotAssessReason: reason });
+                            }}>
+                            <option value="" disabled>Choose a reason</option>
+                            {Object.entries(cannotAssessReasons).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                          </select>
+                        </>}
+                        <label htmlFor={`comment-${criterion.id}`}>{rating?.score === null ? 'Which material or expertise is missing?' : needsComment ? 'What needs to be improved?' : 'Comment on this rating'}
+                          <span>{needsComment ? 'Required' : 'Optional'}</span>
+                        </label>
+                        <textarea dir="auto" id={`comment-${criterion.id}`} required={needsComment} value={rating?.comment || ''} rows={2}
+                          placeholder="Explain your reasoning…" onChange={event => updateRating(criterion.id, { comment: event.target.value })} maxLength={10000} />
+                      </div>}
+                    </fieldset>;
+                  })}</div>
+                  <div className="document-comment"><label htmlFor="document-comment"><MessageSquare size={15} />Overall document comment <span>Optional</span></label><textarea dir="auto" id="document-comment" placeholder="Anything else about this question or its evidence?" rows={3} value={draft.comment} maxLength={20000} disabled={saving || !!receipt || draft.pending} onChange={event => { setDraft({ ...draft, comment: event.target.value }); setDirty(true); }} /></div></div>
+            <div className={`submission-panel ${receipt ? 'submission-panel-saved' : ''}`}><div className="submission-progress"><span>{receipt ? <CheckCircle2 size={19} /> : <ShieldCheck size={19} />}</span><div><strong>{receipt ? demo ? 'Demo preview complete' : 'Saved to server' : draft.pending ? 'Save awaiting confirmation' : `${CRITERIA.length - invalidRatings.length} of ${CRITERIA.length} criteria complete`}</strong><p>{receipt ? `${new Date(receipt.savedAt).toLocaleString()}${demo ? ' · not a real submission' : ''}` : draft.pending ? 'Your answers are held unchanged. Retry safely to confirm.' : 'Submit saves this document immediately.'}</p></div>{receipt && <span className="receipt-label" title={receipt.id}>Receipt {receipt.id.slice(0, 8)}</span>}</div>{receipt ? <button className="button submit-button" disabled={!projectData || activeIndex >= projectData.documents.length - 1} onClick={() => projectData && openDocument(projectData.documents[activeIndex + 1])}>{activeIndex >= (projectData?.documents.length || 0) - 1 ? 'Last document reviewed' : 'Continue to next document'}<ArrowRight size={17} /></button> : <button className="button submit-button" disabled={saving || sessionExpired} onClick={submit}>{saving ? <Loader2 size={17} className="spin" /> : <CheckCheck size={17} />}{saving ? 'Saving your annotation…' : demo ? 'Preview submission' : draft.pending ? 'Retry & confirm save' : 'Submit annotation'}{!saving && <ArrowRight size={17} />}</button>}<p className="save-assurance">{receipt ? demo ? 'Demo previews are cleared when you reload this page.' : 'Your submitted review is locked to preserve the saved record.' : 'Wait for confirmation before continuing to the next document.'}</p></div></section></div>
+          </> : <div className="empty-state"><FileText size={35} strokeWidth={1.2} /><h2>No documents to review yet</h2><p>Your administrator can import questions and evidence for this project.</p></div>}
         </main><footer className="app-footer"><span>Annotation Studio</span><span>Independent judgment. Better data.</span><span><LockKeyhole size={11} />Your work stays private</span></footer>
       </div>
     </div>

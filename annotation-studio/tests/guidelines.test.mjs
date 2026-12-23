@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,6 +33,18 @@ async function checkReadingPages(bytes, widths) {
   const pageObjects = pdf.context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFPageLeaf);
   assert.equal(pageObjects.length, widths.length);
 }
+
+test('both generated evidence guides provide three instruction pages and a separate qualification page', async () => {
+  await promisify(execFile)(process.execPath, ['scripts/generate-guidelines.mjs', dir], { cwd: new URL('../', import.meta.url) });
+  for (const domain of ['legal', 'chemistry']) {
+    const original = await readFile(join(dir, domain + '_annotation_guidelines.pdf'));
+    const pdf = await PDFDocument.load(original);
+    assert.equal(pdf.getPageCount(), 4);
+    await saveGuideline(domain, original);
+    await checkReadingPages(await readAnnotatorGuideline(domain), pdf.getPages().slice(0, 3).map(page => page.getWidth()));
+    await removeGuideline(domain);
+  }
+});
 
 test('annotator PDF contains only the instruction pages in order, including after replacement', async () => {
   const original = await fixture([310, 320, 330, 340]);

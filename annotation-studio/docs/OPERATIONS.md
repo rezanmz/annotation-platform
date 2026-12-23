@@ -33,11 +33,24 @@ the server under Litestream when `LITESTREAM_BUCKET` is set. A failed migration 
 
 Create annotators and assign their project and language under **Annotators** in `/admin`.
 
-Supply `legal_annotation_guidelines.pdf` for EUR-Lex and UN, `chemistry_annotation_guidelines.pdf`
-for Chemistry, and `qualification-answer-keys.json` with `question_order` and ten A–D answers for
+The Docker build generates `legal_annotation_guidelines.pdf` for EUR-Lex and UN and
+`chemistry_annotation_guidelines.pdf` for Chemistry. Any PDFs supplied under `guidelines/` take
+precedence. For local use, run `npm run guidelines` from `annotation-studio/` to regenerate the
+two standard files at the repository root. The generator uses the same criteria and quiz as the
+review form. The app removes the quiz page when serving the guides to reviewers.
+
+Supply `qualification-answer-keys.json` with `question_order` and ten A–D answers for
 each of `eurlex`, `un`, and `chemistry`. EUR-Lex and UN share the legal test and key. Startup imports
 changed materials into SQLite together. A new key revision applies to future tests. Previous passes
 retain their original versions. Subsequent starts with the same files preserve administrator edits.
+
+## Moving to evidence reviews
+
+Migration `0011_document_evidence` keeps existing documents and reviews intact. Older rows have
+null evidence and remain visible to administrators. To put those items into the new queue, import
+[a CSV with verbatim evidence](../README.md#importing-evidence). Old and new reviews can share
+a `qa_id`. Use the `evidence` field in exports to distinguish the older eight-score reviews
+from reviews with an evidence judgment and four question scores.
 
 ## Deploy
 

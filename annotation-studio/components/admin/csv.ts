@@ -1,4 +1,4 @@
-export type CsvDocument = { source: string; question: string; answer: string; qa_id?: string };
+export type CsvDocument = { source: string; question: string; evidence: string; answer?: string; qa_id?: string };
 export type CsvPreview = { documents: CsvDocument[]; errors: string[]; totalRows: number };
 
 /** RFC 4180-style parsing: quoted commas, escaped quotes, CRLF and embedded newlines. */
@@ -49,29 +49,43 @@ export function parseDocumentCsv(input: string): CsvPreview {
   if (!rows.length) return { documents: [], errors: ["The CSV is empty. Add a header row and at least one document."], totalRows: 0 };
 
   const headers = rows[0].cells.map((header) => header.trim().toLowerCase());
-  const required = ["document", "question", "answer"];
+  const required = ["document", "question", "evidence"];
   if (required.some((header) => headers.filter((value) => value === header).length !== 1)) {
-    return { documents: [], errors: ["Include document, question, and answer once each, in any order."], totalRows: rows.length - 1 };
+    return { documents: [], errors: ["Include document, question, and evidence once each, in any order."], totalRows: rows.length - 1 };
   }
+  for (const optional of ["qa_id", "answer"]) {
+    if (headers.indexOf(optional) !== headers.lastIndexOf(optional)) {
+      return { documents: [], errors: [`Include the optional ${optional} column at most once.`], totalRows: rows.length - 1 };
+    }
+  }
+  const [sourceIndex, questionIndex, evidenceIndex] = required.map((header) => headers.indexOf(header));
   const qaIdIndex = headers.indexOf("qa_id");
-  if (qaIdIndex !== headers.lastIndexOf("qa_id")) {
-    return { documents: [], errors: ["Include the optional qa_id column at most once."], totalRows: rows.length - 1 };
-  }
-  const requiredIndexes = required.map((header) => headers.indexOf(header));
+  const answerIndex = headers.indexOf("answer");
   const documents: CsvDocument[] = [];
   const seen = new Set<string>();
   for (const row of rows.slice(1)) {
     if (row.cells.length !== headers.length) { errors.push(`Line ${row.line}: expected ${headers.length} columns, found ${row.cells.length}. Quote fields containing commas or line breaks.`); continue; }
-    const values = requiredIndexes.map((index) => row.cells[index].trim());
-    const missing = required.filter((_, index) => !values[index]);
+    // Keep both texts verbatim so whitespace and line breaks participate in the match.
+    const source = row.cells[sourceIndex];
+    const question = row.cells[questionIndex].trim();
+    const evidence = row.cells[evidenceIndex];
+    const answer = row.cells[answerIndex]?.trim();
+    const values = [source, question, evidence];
+    const missing = required.filter((_, index) => !values[index].trim());
     if (missing.length) { errors.push(`Line ${row.line}: ${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} empty.`); continue; }
-    const limits = [200000, 20000, 100000];
+    const limits = [200000, 20000, 200000];
     const tooLong = required.filter((_, index) => values[index].length > limits[index]);
-    if (tooLong.length) { errors.push(`Line ${row.line}: ${tooLong.join(", ")} exceeds the field length limit (document: 200,000; question: 20,000; answer: 100,000 characters).`); continue; }
+    if (answer && answer.length > 100000) tooLong.push("answer");
+    if (tooLong.length) { errors.push(`Line ${row.line}: ${tooLong.join(", ")} exceeds the field length limit (document and evidence: 200,000 characters each, question: 20,000, answer: 100,000).`); continue; }
+    if (!source.includes(evidence)) {
+      errors.push(`Line ${row.line}: evidence must match one continuous passage in the document exactly, including capitalization, spaces and line breaks.`);
+      continue;
+    }
     const signature = JSON.stringify(values);
-    if (seen.has(signature)) { errors.push(`Line ${row.line}: duplicate document, question and answer within this file.`); continue; }
+    if (seen.has(signature)) { errors.push(`Line ${row.line}: duplicate document, question and evidence within this file.`); continue; }
     seen.add(signature);
-    const document: CsvDocument = { source: values[0], question: values[1], answer: values[2] };
+    const document: CsvDocument = { source, question, evidence };
+    if (answer) document.answer = answer;
     const qaId = row.cells[qaIdIndex];
     if (qaId?.trim()) document.qa_id = qaId;
     documents.push(document);

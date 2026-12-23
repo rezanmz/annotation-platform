@@ -1,5 +1,6 @@
-import { test, before, after } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -67,9 +68,11 @@ const actors = {
 };
 const keys = ['A', 'B', 'C', 'D', 'A', 'B', 'C', 'D', 'A', 'B'];
 const answers = Object.fromEntries(keys.map((value, index) => [String(index + 1), value]));
-const criteria = ['grounding', 'precision', 'numerical_fidelity', 'search_realism', 'standalone_clarity', 'information_value', 'focus_formulation', 'linguistic_quality'];
-const input = (id = 'submission-1') => ({ requestId: id, ratings: criteria.map((criterionId) => ({ criterionId, score: 4, comment: '' })), comment: '' });
-const document = (id = 'doc-1', source = 'Private source text for the evaluation.') => ({ id, title: `Document ${id}`, source, question: 'What does the source say?', answer: 'The source provides an evaluation.' });
+const criteria = ['evidence_sufficiency', 'search_realism', 'standalone_clarity', 'focus_formulation', 'linguistic_quality'];
+const input = (id = 'submission-1') => ({ requestId: id, ratings: criteria.map((criterionId) => ({
+  criterionId, score: criterionId === 'evidence_sufficiency' ? 'yes' : 4, comment: '',
+})), comment: '' });
+const document = (id = 'doc-1', source = 'Private source text for the evaluation.') => ({ id, title: `Document ${id}`, source, question: 'What does the source say?', evidence: source });
 const expectStatus = (status) => (error) => error.status === status;
 function seedAccount(db, actor) {
   const now = new Date().toISOString();
@@ -143,7 +146,7 @@ test('submission is immediately durable across close and reopen, without end-of-
   try {
     const recovered = await new AnnotationService(reopened, actors.alice).document('eurlex', 'doc-1');
     assert.equal(recovered.submission.id, saved.id);
-    assert.equal(recovered.submission.ratings.length, 8);
+    assert.deepEqual(recovered.submission.ratings, input().ratings);
     assert.equal(recovered.submission.savedAt, saved.savedAt);
   } finally { reopened.close(); }
 });
@@ -207,43 +210,53 @@ test('lost server acknowledgement after committed save recovers the original rec
   } finally { db.close(); }
 });
 
-test('all eight distinct criteria, valid scores, and required explanations are validated on the server', async () => {
+test('the server requires one evidence verdict and four distinct question scores with explanations when needed', async () => {
   const { db, alice, eve } = await setup();
   try {
     await alice.qualify('eurlex', { answers }); await eve.qualify('chemistry', { answers });
     const cases = [];
     let p = input(); p.ratings.pop(); cases.push(p);
-    p = input(); p.ratings[7] = p.ratings[0]; cases.push(p);
-    for (const score of [0, 6, 2.5, '4', undefined]) { p = input(); p.ratings[0].score = score; cases.push(p); }
-    for (const score of [1, 2, 3, null]) { p = input(); p.ratings[0].score = score; p.ratings[0].comment = '   '; cases.push(p); }
+    p = input(); p.ratings[4] = p.ratings[0]; cases.push(p);
+    p = input(); p.ratings[0] = { criterionId: 'grounding', score: 4, comment: '' }; cases.push(p);
+    for (const score of [4, 'maybe', 'YES', '', undefined, null]) {
+      p = input(); p.ratings[0].score = score; p.ratings[0].comment = 'Reason'; cases.push(p);
+    }
+    for (const score of [0, 6, 2.5, '4', 'yes', undefined]) { p = input(); p.ratings[1].score = score; cases.push(p); }
+    for (const score of [1, 2, 3, null]) { p = input(); p.ratings[1].score = score; p.ratings[1].comment = '   '; cases.push(p); }
     for (const [actor, project] of [[alice, 'eurlex'], [eve, 'chemistry']]) {
       for (const invalid of cases) await assert.rejects(actor.submit(project, 'doc-1', invalid), expectStatus(400));
       const complete = input();
-      complete.ratings[0].score = 5;
+      complete.ratings[0].score = 'partially';
       delete complete.ratings[0].comment;
+      complete.ratings[2].score = 5;
+      delete complete.ratings[2].comment;
       complete.ratings[1].score = 3;
       complete.ratings[1].comment = 'An important qualification is omitted.';
+      complete.ratings.reverse();
       assert.ok((await actor.submit(project, 'doc-1', complete)).id);
+      const { submission } = await actor.document(project, 'doc-1');
+      assert.deepEqual(submission.ratings.map(rating => rating.criterionId), criteria);
+      assert.equal(submission.ratings[0].score, 'partially');
     }
   } finally { db.close(); }
 });
 
-test('both domains enforce the two permitted Cannot assess reasons and record numerical not-applicable as 4', async () => {
+test('both domains enforce Cannot assess reasons on question scores and preserve a negative evidence verdict', async () => {
   const { db, alice, eve, admin } = await setup();
   try {
     for (const [actor, project] of [[alice, 'eurlex'], [eve, 'chemistry']]) {
       await actor.qualify(project, { answers });
       const p = input();
-      p.ratings[0] = { criterionId: 'grounding', score: null, comment: 'Required appendix is missing.' };
+      p.ratings[0].score = 'no';
+      p.ratings[1] = { criterionId: 'search_realism', score: null, comment: 'Required appendix is missing.' };
       for (const reason of [undefined, 'known_error', 'not_applicable']) {
-        p.ratings[0].cannotAssessReason = reason;
+        p.ratings[1].cannotAssessReason = reason;
         await assert.rejects(actor.submit(project, 'doc-1', p), expectStatus(400));
       }
-      p.ratings[0].cannotAssessReason = 'missing_material';
-      p.ratings[7] = { criterionId: 'linguistic_quality', score: null, comment: '', cannotAssessReason: 'insufficient_expertise' };
+      p.ratings[1].cannotAssessReason = 'missing_material';
+      p.ratings[4] = { criterionId: 'linguistic_quality', score: null, comment: '', cannotAssessReason: 'insufficient_expertise' };
       await assert.rejects(actor.submit(project, 'doc-1', p), expectStatus(400));
-      p.ratings[7].comment = 'I cannot judge the specialized terminology.';
-      p.ratings[2].comment = 'not applicable';
+      p.ratings[4].comment = 'I cannot judge the specialized terminology.';
       const saved = await actor.submit(project, 'doc-1', p);
       assert.equal((await actor.submit(project, 'doc-1', p)).id, saved.id);
       assert.deepEqual((await admin.export(project)).annotations[0].ratings, p.ratings);
@@ -251,16 +264,27 @@ test('both domains enforce the two permitted Cannot assess reasons and record nu
   } finally { db.close(); }
 });
 
-test('an exact retry of a saved legacy Cannot assess review returns its original receipt', async () => {
-  const { db, alice } = await setup();
+test('the eight-score rubric is accepted only for exact retries of saved legacy reviews', async () => {
+  const { db, alice, admin } = await setup();
   try {
-    const old = input();
+    await alice.qualify('eurlex', { answers });
+    const old = input('legacy-request');
+    const oldCriteria = ['grounding', 'precision', 'numerical_fidelity', 'search_realism', 'standalone_clarity', 'information_value', 'focus_formulation', 'linguistic_quality'];
+    old.ratings = oldCriteria.map(criterionId => ({ criterionId, score: 4, comment: '' }));
+    await assert.rejects(alice.submit('eurlex', 'doc-1', old), expectStatus(400));
+    db.sqlite.exec("UPDATE documents SET evidence = NULL, answer = 'Prior answer' WHERE project_id = 'eurlex'");
+    await assert.rejects(alice.submit('eurlex', 'doc-1', input()), expectStatus(404));
     old.ratings[0] = { criterionId: 'grounding', score: null, comment: 'Appendix missing.' };
     db.sqlite.prepare('INSERT INTO submissions (id,project_id,document_id,user_id,request_id,payload,qualification_version,saved_at) VALUES (?,?,?,?,?,?,?,?)')
       .run('original', 'eurlex', 'doc-1', 'alice', old.requestId, JSON.stringify({ ratings: old.ratings, comment: old.comment }), 'v1', '2026-01-01');
-    assert.equal((await alice.submit('eurlex', 'doc-1', old)).id, 'original');
+    const [saved] = (await admin.export('eurlex')).annotations;
+    assert.equal(saved.evidence, null);
+    assert.equal(saved.answer, 'Prior answer');
+    assert.deepEqual(saved.ratings, old.ratings);
+    assert.equal((await alice.submit('eurlex', 'doc-1', { ...old, ratings: [...old.ratings].reverse() })).id, 'original');
     old.ratings[0].comment = 'Different reason.';
     await assert.rejects(alice.submit('eurlex', 'doc-1', old), expectStatus(409));
+    await assert.rejects(alice.submit('eurlex', 'doc-1', input()), expectStatus(409));
   } finally { db.close(); }
 });
 
@@ -350,6 +374,46 @@ test('CSV import is atomic and repeated content with changed IDs cannot duplicat
     await assert.rejects(admin.adminAction({ action: 'importDocuments', projectId: 'eurlex', language: 'en', documents: [document('doc-2', 'A new source'), document('new-id')] }), expectStatus(409));
     assert.equal(db.sqlite.prepare("SELECT count(*) AS n FROM documents WHERE project_id = 'eurlex'").get().n, 1);
     await assert.rejects(admin.adminAction({ action: 'importDocuments', projectId: 'eurlex', language: 'en', documents: [document('doc-2', 'Same source'), document('doc-3', 'Same source')] }), expectStatus(409));
+    await assert.rejects(admin.adminAction({ action: 'importDocuments', projectId: 'eurlex', language: 'en', documents: [{ ...document('copy'), answer: 'A different answer' }] }), expectStatus(409));
+    await admin.adminAction({ action: 'importDocuments', projectId: 'eurlex', language: 'en', documents: [{ ...document('alternate'), evidence: 'source text' }] });
+  } finally { db.close(); }
+});
+
+test('a legacy quotation can be imported as evidence without affecting the old document', async () => {
+  const { db, admin, alice } = await setup();
+  try {
+    const { source, question } = document();
+    const quotation = 'source text';
+    const priorHash = createHash('sha256').update(JSON.stringify([source, question, quotation])).digest('hex');
+    db.sqlite.prepare("UPDATE documents SET evidence = NULL, answer = ?, content_hash = ? WHERE project_id = 'eurlex'").run(quotation, priorHash);
+    await admin.adminAction({ action: 'importDocuments', projectId: 'eurlex', language: 'en', documents: [{ ...document('fresh'), evidence: quotation }] });
+    await alice.qualify('eurlex', { answers });
+    assert.deepEqual((await alice.project('eurlex')).documents.map(row => row.id), ['fresh']);
+    const all = (await admin.listDocuments('eurlex', 'en')).documents;
+    assert.deepEqual(Object.fromEntries(all.map(row => [row.id, row.hasEvidence])), { 'doc-1': false, fresh: true });
+  } finally { db.close(); }
+});
+
+test('direct imports require a nonempty verbatim excerpt and preserve whitespace and line endings', async () => {
+  const { db, admin, alice } = await setup();
+  try {
+    const source = '  École.\r\nThe committee met on Monday.  ';
+    const upload = documents => admin.adminAction({ action: 'importDocuments', projectId: 'eurlex', language: 'en', documents });
+    for (const evidence of [undefined, null, true, '', '  ', 'école', 'École.\nThe', 'Monday.   ', 'committee Monday', 'X'.repeat(200001)]) {
+      await assert.rejects(upload([document('new', 'Valid.'), { ...document('bad', source), answer: 'Monday', evidence }]), expectStatus(400));
+    }
+    assert.equal((await admin.listDocuments('eurlex')).documents.length, 1);
+    const evidence = '  École.\r\nThe committee';
+    await upload([{ ...document('new', source), evidence }]);
+    await alice.qualify('eurlex', { answers });
+    const detail = await alice.document('eurlex', 'new');
+    assert.equal(detail.source, source);
+    assert.equal(detail.evidence, evidence);
+    assert.ok(!('answer' in detail));
+    await alice.submit('eurlex', 'new', input());
+    const [row] = (await admin.export('eurlex')).annotations;
+    assert.equal(row.evidence, evidence);
+    assert.equal(row.answer, '');
   } finally { db.close(); }
 });
 
@@ -357,7 +421,7 @@ test('CSV identifiers round-trip through administrator exports and stay private 
   const { db, admin, alice } = await setup();
   try {
     const qaId = '000042/é';
-    const { errors, documents } = parseDocumentCsv(`id,question,qa_id,answer,document\nignored-source-id,When?,${qaId},Monday.,The meeting is Monday.`);
+    const { errors, documents } = parseDocumentCsv(`id,question,qa_id,answer,document,evidence\nignored-source-id,When?,${qaId},Private answer,The meeting is Monday.,Monday.`);
     assert.deepEqual(errors, []);
     await admin.adminAction({
       action: 'importDocuments', projectId: 'eurlex', language: 'en',
@@ -369,11 +433,16 @@ test('CSV identifiers round-trip through administrator exports and stay private 
     const detail = await alice.document('eurlex', 'internal-42');
     assert.equal(detail.id, 'internal-42');
     assert.equal(detail.submission.id, receipt.id);
+    assert.equal(detail.evidence, 'Monday.');
+    assert.ok(!('answer' in detail));
     const reviewerData = JSON.stringify([await alice.sessionProjects(), await alice.project('eurlex'), detail, receipt]);
-    for (const privateValue of ['qa_id', qaId, 'ignored-source-id']) assert.equal(reviewerData.includes(privateValue), false);
+    for (const privateValue of ['qa_id', qaId, 'ignored-source-id', 'Private answer']) assert.equal(reviewerData.includes(privateValue), false);
     for (const language of [undefined, 'en']) {
       const { annotations } = await admin.export('eurlex', language);
       assert.deepEqual(Object.fromEntries(annotations.map(row => [row.documentId, row.qa_id])), { 'doc-1': null, 'internal-42': qaId });
+      const saved = annotations.find(row => row.documentId === 'internal-42');
+      assert.equal(saved.evidence, 'Monday.');
+      assert.equal(saved.answer, 'Private answer');
       assert.equal(JSON.stringify(annotations).includes('ignored-source-id'), false);
     }
     await assert.rejects(alice.export('eurlex', 'en'), expectStatus(403));
@@ -809,8 +878,18 @@ test('upgrading preserves unlabeled work and supports project-only imports and a
     for (const sql of migrationSQL.slice(upgrade)) db.sqlite.exec(sql);
     const admin = new AnnotationService(db, actors.admin);
     const alice = new AnnotationService(db, actors.alice);
-    assert.equal((await alice.document('un', 'old')).submission.id, 'saved');
+    await assert.rejects(alice.document('un', 'old'), expectStatus(404));
+    assert.deepEqual((await alice.project('un')).documents, []);
+    const [beforeImport] = await alice.sessionProjects();
+    assert.equal(beforeImport.total, 0);
+    assert.equal(beforeImport.submitted, 0);
+    const [legacy] = (await admin.listDocuments('un')).documents;
+    assert.equal(legacy.hasEvidence, false);
+    assert.equal(legacy.submitted, 1);
     const [historical] = (await admin.export('un')).annotations;
+    assert.equal(historical.id, 'saved');
+    assert.equal(historical.evidence, null);
+    assert.equal(historical.answer, 'Answer');
     assert.equal(historical.language, null);
     assert.equal(historical.qa_id, null);
     assert.deepEqual((await admin.export('un', 'en')).annotations, []);

@@ -75,9 +75,9 @@ export default function Onboarding({ project, qualification, mode, demo, questio
         <div className="guideline-reader-fallback"><BookOpen size={16} /><p>If the PDF does not appear or is difficult to read, <a href={pdfUrl} target="_blank" rel="noreferrer">open the guideline in a new tab</a>.</p></div>
       </section>
       <div className="guideline-reading-reminders"><strong>When recording your review</strong><ul>
-        <li>Explain scores 1–3. Comments are optional for 4 and 5.</li>
-        <li>Choose “Cannot assess” only when missing material or insufficient expertise prevents a judgment. Explain what is missing.</li>
-        <li>For numerical fidelity, choose “No relevant numbers or references” to record 4 with “not applicable.”</li>
+        <li>Use the evidence alone. Choose Yes if it answers the entire question, Partially if it answers only part, or No if it gives none of the requested information.</li>
+        <li>Rate the question on four criteria from 1 to 5. Explain scores 1–3. Other comments are optional.</li>
+        <li>For a question rating, choose “Cannot assess” only if missing material or insufficient expertise prevents a judgment. Explain what is missing.</li>
       </ul></div>
       <section className="guideline-acknowledgement">
         {passed ? <><div><CheckCircle2 size={21} /><div><strong>Qualification complete</strong><p>{demo ? 'Demo progress is kept only in this browser session.' : 'Your successful qualification is saved for this project.'}</p></div></div><button className="button" onClick={onStart}>Return to annotation <ArrowRight size={16} /></button></> : <>

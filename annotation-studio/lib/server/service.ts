@@ -26,14 +26,24 @@ export async function projectById(db: Database, id: string): Promise<Project> {
 function receipt(row: SubmissionRow) { return { id: row.id, savedAt: row.saved_at, requestId: row.request_id }; }
 function changed(result: RunResult) { return result.meta.changes > 0; }
 function requireAdmin(actor: Actor) { if (!actor.isAdmin) throw new ApiError(403, "Administrator access is required."); }
+// The exact text, including whitespace at either end, determines excerpt membership.
+function verbatimText(value: unknown, label: string) {
+  if (typeof value !== "string" || !value.trim() || value.length > 200000) {
+    throw new ApiError(400, `${label} is required and must be at most 200000 characters.`);
+  }
+  return value;
+}
 // Recheck the one-project invariant inside writes, including legacy databases
 // whose inconsistent membership records have not yet been repaired.
 const singleAssignment = "(SELECT count(*) FROM memberships other WHERE other.user_id = m.user_id OR lower(other.email) = lower(m.email)) = 1";
 const membershipGuard = `EXISTS (SELECT 1 FROM memberships m WHERE m.project_id = ? AND m.user_id = ? AND ${singleAssignment})`;
 // IS also matches the NULL language used by project-only assignments.
-const assignedDocuments = `SELECT d.project_id, d.language, d.id, d.title, d.source, d.question, d.answer, d.created_at
+const assignedRecords = `SELECT d.project_id, d.language, d.id, d.title, d.source, d.question, d.evidence, d.created_at
   FROM documents d JOIN memberships m ON m.project_id = d.project_id AND m.language IS d.language
   WHERE m.user_id = ? AND m.project_id = ? AND m.language IS ? AND ${singleAssignment}`;
+// Older imports have no evidence. Preserve their receipts and exports without
+// counting them as pending work or letting a new review use a generated answer.
+const assignedDocuments = `${assignedRecords} AND d.evidence IS NOT NULL`;
 export class AnnotationService {
   constructor(private db: Database, private actor: Actor) {}
   private async audit(action: string, target: string, metadata: Record<string, unknown> = {}): Promise<void> {
@@ -105,7 +115,7 @@ export class AnnotationService {
   async document(projectId: string, documentId: string) {
     const project = await this.assertMember(projectId);
     if (!(await this.qualification(project)).passed) throw new ApiError(403, "Pass all ten qualification questions before opening annotation documents.");
-    const row = await this.db.prepare(`SELECT d.id, d.language, d.title, d.source, d.question, d.answer, s.id AS submissionId, s.request_id AS requestId, s.saved_at AS savedAt, s.payload
+    const row = await this.db.prepare(`SELECT d.id, d.language, d.title, d.source, d.question, d.evidence, s.id AS submissionId, s.request_id AS requestId, s.saved_at AS savedAt, s.payload
       FROM (${assignedDocuments}) d LEFT JOIN submissions s ON s.project_id = d.project_id AND s.document_id = d.id AND s.user_id = ? WHERE d.id = ?`)
       .bind(this.actor.id, projectId, project.language, this.actor.id, documentId).first<{ submissionId: string | null; requestId: string | null; savedAt: string | null; payload: string | null; [key: string]: unknown }>();
     if (!row) throw new ApiError(404, "Document not found.");
@@ -145,10 +155,10 @@ export class AnnotationService {
     const requestId = validId(request.requestId, "Submission request ID");
     const scope = [this.actor.id, projectId, project.language];
     // Check existing receipts first so a safe retry remains possible after a key revision.
-    const retries = this.db.prepare(`SELECT s.* FROM (${assignedDocuments}) d JOIN submissions s ON s.project_id = d.project_id AND s.document_id = d.id
+    const retries = this.db.prepare(`SELECT s.* FROM (${assignedRecords}) d JOIN submissions s ON s.project_id = d.project_id AND s.document_id = d.id
       WHERE s.user_id = ? AND (s.request_id = ? OR d.id = ?)`).bind(...scope, this.actor.id, requestId, documentId);
     const existing = await retries.all<SubmissionRow>();
-    // Exact replays of earlier reviews can predate the structured Cannot assess reason.
+    // Only exact replays can use a prior rubric. This path never writes.
     const payload = JSON.stringify(validateSubmission(request, existing.results.length > 0));
     if (existing.results.length) return this.resolveRetry(existing.results, projectId, documentId, requestId, payload);
     const qualification = await this.qualification(project);
@@ -158,7 +168,7 @@ export class AnnotationService {
     if (!doc) throw new ApiError(404, "Document not found.");
     const id = crypto.randomUUID();
     const savedAt = new Date().toISOString();
-    // One atomic, immutable record contains the complete eight-criterion submission.
+    // One atomic, immutable record contains the complete five-criterion submission.
     // Membership, document existence and the original permanent qualification
     // are rechecked inside the INSERT. Later answer keys do not require retesting.
     const result = await this.db.prepare(`INSERT INTO submissions (id, project_id, document_id, user_id, request_id, payload, qualification_version, saved_at)
@@ -300,10 +310,10 @@ export class AnnotationService {
     const project = language === undefined ? await projectById(this.db, projectId) : await this.projectScope(projectId, language, true);
     const filter = language === undefined ? "" : "AND d.language IS ?";
     const params = language === undefined ? [project.id] : [project.id, language];
-    const rows = (await this.db.prepare(`SELECT d.id, d.title, d.language, d.created_at AS createdAt,
+    const rows = (await this.db.prepare(`SELECT d.id, d.title, d.language, d.created_at AS createdAt, d.evidence IS NOT NULL AS hasEvidence,
       (SELECT count(*) FROM submissions s WHERE s.project_id = d.project_id AND s.document_id = d.id) AS submitted
-      FROM documents d WHERE d.project_id = ? ${filter} ORDER BY d.created_at, d.id`).bind(...params).all<{ id: string; language: Language | null; title: string; createdAt: string; submitted: number }>()).results;
-    return { project, documents: rows.map((row) => ({ ...row, submitted: Number(row.submitted) })) };
+      FROM documents d WHERE d.project_id = ? ${filter} ORDER BY d.created_at, d.id`).bind(...params).all<{ id: string; language: Language | null; title: string; createdAt: string; submitted: number; hasEvidence: number }>()).results;
+    return { project, documents: rows.map((row) => ({ ...row, submitted: Number(row.submitted), hasEvidence: !!row.hasEvidence })) };
   }
   private async deleteDocument(input: Record<string, unknown>) {
     const project = await this.projectScope(input.projectId, input.language, true);
@@ -481,14 +491,18 @@ export class AnnotationService {
       const qaId = item.qa_id ?? null;
       if (qaId !== null && typeof qaId !== "string") throw new ApiError(400, "qa_id must be text.");
       const title = string(item.title, "Document title", 500);
-      const source = string(item.source, "Document text", 200000);
+      const source = verbatimText(item.source, "Document text");
       const question = string(item.question, "Question", 20000);
-      const answer = string(item.answer, "Answer", 100000);
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([source, question, answer])));
+      const evidence = verbatimText(item.evidence, "Evidence");
+      if (!source.includes(evidence)) throw new ApiError(400, "Evidence must be an exact, continuous excerpt from the document.");
+      const answer = string(item.answer ?? "", "Answer", 100000, true);
+      // A historical answer may itself have been a quotation. Keep those
+      // records distinct from fresh imports of the same text as evidence.
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(["evidence", source, question, evidence])));
       const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
       if (ids.has(id) || hashes.has(hash)) throw new ApiError(409, "The import contains duplicate documents. No documents were imported.");
       ids.add(id); hashes.add(hash);
-      statements.push(this.db.prepare("INSERT INTO documents (project_id, language, id, qa_id, title, source, question, answer, content_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(project.id, project.language, id, qaId?.trim() ? qaId : null, title, source, question, answer, hash, now));
+      statements.push(this.db.prepare("INSERT INTO documents (project_id, language, id, qa_id, title, source, question, evidence, answer, content_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(project.id, project.language, id, qaId?.trim() ? qaId : null, title, source, question, evidence, answer, hash, now));
     }
     try { await this.db.batch(statements); }
     catch (error) {
@@ -504,7 +518,7 @@ export class AnnotationService {
     const rows = await this.db.prepare(`SELECT s.id, s.project_id AS projectId, s.document_id AS documentId, d.qa_id, s.user_id AS userId,
       s.request_id AS requestId, s.qualification_version AS qualificationVersion,
       (SELECT q.passed_at FROM qualifications q WHERE q.project_id = s.project_id AND q.user_id = s.user_id AND q.version = s.qualification_version ORDER BY q.passed_at LIMIT 1) AS qualificationPassedAt,
-      s.saved_at AS savedAt, s.payload, d.language, d.title, d.source, d.question, d.answer
+      s.saved_at AS savedAt, s.payload, d.language, d.title, d.source, d.question, d.evidence, d.answer
       FROM submissions s JOIN documents d ON d.project_id = s.project_id AND d.id = s.document_id
       WHERE s.project_id = ? AND (? IS NULL OR d.language = ?) ORDER BY s.saved_at, s.id`)
       .bind(projectId, language ?? null, language ?? null).all<{ payload: string; [key: string]: unknown }>();

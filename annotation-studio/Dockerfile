@@ -5,6 +5,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
+# Include both standard guides in builds from Git. Keep any supplied private copies.
+RUN npm run guidelines -- /tmp && cp -n /tmp/*_annotation_guidelines.pdf ./guidelines/
 RUN npm run build
 
 FROM node:22-bookworm-slim AS runtime
@@ -28,7 +30,7 @@ ENV NODE_ENV=production \
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
-COPY guidelines ./seed-guidelines
+COPY --from=build --chown=10001:10001 /app/guidelines ./seed-guidelines
 COPY drizzle ./drizzle
 COPY scripts ./scripts
 COPY lib/languages.ts ./lib/languages.ts
