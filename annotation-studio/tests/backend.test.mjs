@@ -865,6 +865,79 @@ test('duplicate detection, administrative document removal and membership remova
   } finally { db.close(); }
 });
 
+test('confirmed document deletion removes only its reviews from progress, storage and exports', async () => {
+  const { db, admin, alice, bob, eve } = await setup();
+  const scope = { projectId: 'eurlex', language: 'en' };
+  try {
+    await admin.adminAction({ action: 'importDocuments', ...scope, documents: [document('doc-2', 'Another source.'), document('unused', 'No reviews.')] });
+    for (const reviewer of [alice, bob]) {
+      await reviewer.qualify('eurlex', { answers });
+      await reviewer.submit('eurlex', 'doc-1', input());
+    }
+    await alice.submit('eurlex', 'doc-2', input('second-review'));
+    await eve.qualify('chemistry', { answers });
+    const other = await eve.submit('chemistry', 'doc-1', input());
+
+    assert.equal((await admin.adminAction({ action: 'deleteUnsubmittedDocuments', ...scope })).deleted, 1);
+    const target = (await admin.listDocuments('eurlex', 'en')).documents.find(d => d.id === 'doc-1');
+    assert.equal(target.submitted, 2);
+    const result = await admin.adminAction({ action: 'deleteDocument', ...scope, documentId: target.id, expectedSubmissions: target.submitted });
+    assert.deepEqual(result, { ok: true, deletedSubmissions: 2 });
+    assert.deepEqual((await admin.listDocuments('eurlex', 'en')).documents.map(d => d.id), ['doc-2']);
+    assert.equal(db.sqlite.prepare('SELECT count(*) AS n FROM submissions').get().n, 2);
+    assert.deepEqual((await admin.export('eurlex')).annotations.map(row => row.documentId), ['doc-2']);
+    assert.equal((await eve.document('chemistry', 'doc-1')).submission.id, other.id);
+    const [progress] = await bob.sessionProjects();
+    assert.deepEqual([progress.total, progress.submitted, progress.qualified], [1, 0, true]);
+    await assert.rejects(alice.document('eurlex', 'doc-1'), expectStatus(404));
+    await assert.rejects(alice.submit('eurlex', 'doc-1', input()), expectStatus(404));
+    const audit = (await admin.auditTrail()).entries.find(entry => entry.action === 'document.delete');
+    assert.equal(audit.target, 'eurlex:doc-1');
+    assert.deepEqual(audit.metadata, { language: 'en', deletedSubmissions: 2 });
+  } finally { db.close(); }
+});
+
+test('document deletion requires an administrator and the current submission count in the selected language', async () => {
+  const { db, admin, alice, bob } = await setup();
+  const request = { action: 'deleteDocument', projectId: 'eurlex', language: 'en', documentId: 'doc-1' };
+  try {
+    await assert.rejects(admin.adminAction({ ...request, expectedSubmissions: 1 }), expectStatus(409));
+    await alice.qualify('eurlex', { answers });
+    await alice.submit('eurlex', 'doc-1', input());
+    await assert.rejects(admin.adminAction(request), expectStatus(409));
+    const confirmed = { ...request, expectedSubmissions: 1 };
+    await assert.rejects(alice.adminAction(confirmed), expectStatus(403));
+    await assert.rejects(admin.adminAction({ ...confirmed, language: 'fr' }), expectStatus(404));
+    for (const expectedSubmissions of [-1, 1.5, '1', true, null]) {
+      await assert.rejects(admin.adminAction({ ...request, expectedSubmissions }), expectStatus(400));
+    }
+    await bob.qualify('eurlex', { answers });
+    await bob.submit('eurlex', 'doc-1', input());
+    await assert.rejects(admin.adminAction(confirmed), expectStatus(409));
+    assert.equal((await admin.export('eurlex')).annotations.length, 2);
+    assert.equal((await admin.auditTrail()).entries.some(entry => entry.action === 'document.delete'), false);
+    assert.deepEqual(await admin.adminAction({ ...request, projectId: 'chemistry' }), { ok: true, deletedSubmissions: 0 });
+  } finally { db.close(); }
+});
+
+test('a failed document deletion rolls back the document and its submissions together', async () => {
+  const { db, admin, alice } = await setup();
+  try {
+    await alice.qualify('eurlex', { answers });
+    const saved = await alice.submit('eurlex', 'doc-1', input());
+    // Fail the second delete, whichever table is updated first.
+    db.sqlite.exec(`CREATE TRIGGER block_document BEFORE DELETE ON documents
+      WHEN NOT EXISTS (SELECT 1 FROM submissions WHERE project_id = OLD.project_id AND document_id = OLD.id)
+      BEGIN SELECT RAISE(ABORT, 'Injected deletion failure'); END;
+      CREATE TRIGGER block_submission BEFORE DELETE ON submissions
+      WHEN NOT EXISTS (SELECT 1 FROM documents WHERE project_id = OLD.project_id AND id = OLD.document_id)
+      BEGIN SELECT RAISE(ABORT, 'Injected deletion failure'); END;`);
+    await assert.rejects(admin.adminAction({ action: 'deleteDocument', projectId: 'eurlex', language: 'en', documentId: 'doc-1', expectedSubmissions: 1 }), /Injected deletion failure/);
+    assert.equal((await alice.document('eurlex', 'doc-1')).submission.id, saved.id);
+    assert.equal((await admin.auditTrail()).entries.some(entry => entry.action === 'document.delete'), false);
+  } finally { db.close(); }
+});
+
 test('upgrading preserves unlabeled work and supports project-only imports and assignments on custom projects', async () => {
   const db = new TestDatabase(':memory:', false);
   try {

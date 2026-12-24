@@ -46,6 +46,10 @@ configured. The health endpoint is `/api/health`.
   reviewers can share an assignment and each sees only their own reviews.
 - Under **Documents**, choose the destination language and [import the CSV](#importing-evidence).
   Qualification is per annotator and project. Custom projects support project-only assignments.
+- To remove a question, find it under **Documents**, choose **Delete**, check the number of saved
+  submissions, then choose **Delete permanently**. This removes the question and all its reviews
+  from the project, progress counts and future exports. Export first if you need a copy. If the
+  count changes, review it and confirm again. **Remove unsubmitted** skips questions with reviews.
 - Annotators can change their own password at `/account/password`; this revokes their other sessions.
   `/admin` → **Annotators** creates and assigns accounts, assigns existing accounts, resets
   passwords, disables/reactivates, removes project access, erases an identity (keeping submitted

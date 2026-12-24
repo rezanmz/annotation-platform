@@ -311,22 +311,40 @@ export class AnnotationService {
     const filter = language === undefined ? "" : "AND d.language IS ?";
     const params = language === undefined ? [project.id] : [project.id, language];
     const rows = (await this.db.prepare(`SELECT d.id, d.title, d.language, d.created_at AS createdAt, d.evidence IS NOT NULL AS hasEvidence,
+      CASE WHEN length(d.question) > 180 THEN substr(d.question, 1, 180) || '…' ELSE d.question END AS questionPreview,
       (SELECT count(*) FROM submissions s WHERE s.project_id = d.project_id AND s.document_id = d.id) AS submitted
-      FROM documents d WHERE d.project_id = ? ${filter} ORDER BY d.created_at, d.id`).bind(...params).all<{ id: string; language: Language | null; title: string; createdAt: string; submitted: number; hasEvidence: number }>()).results;
+      FROM documents d WHERE d.project_id = ? ${filter} ORDER BY d.created_at, d.id`).bind(...params).all<{ id: string; language: Language | null; title: string; questionPreview: string; createdAt: string; submitted: number; hasEvidence: number }>()).results;
     return { project, documents: rows.map((row) => ({ ...row, submitted: Number(row.submitted), hasEvidence: !!row.hasEvidence })) };
   }
   private async deleteDocument(input: Record<string, unknown>) {
     const project = await this.projectScope(input.projectId, input.language, true);
     const documentId = validId(input.documentId, "Document ID");
-    const result = await this.db.prepare(`DELETE FROM documents WHERE project_id = ? AND language IS ? AND id = ?
-      AND NOT EXISTS (SELECT 1 FROM submissions WHERE project_id = documents.project_id AND document_id = documents.id)`).bind(project.id, project.language, documentId).run();
-    if (!changed(result)) {
+    const { expectedSubmissions = 0 } = input;
+    if (typeof expectedSubmissions !== "number" || !Number.isSafeInteger(expectedSubmissions) || expectedSubmissions < 0) {
+      throw new ApiError(400, "The submission count must be a nonnegative whole number.");
+    }
+    // Only record a deletion if the count the admin confirmed still matches.
+    // Both deletes depend on this exact audit entry in the same write transaction.
+    const auditId = crypto.randomUUID();
+    const metadata = JSON.stringify({ language: project.language, deletedSubmissions: expectedSubmissions });
+    const confirmed = "EXISTS (SELECT 1 FROM audit_log WHERE id = ?)";
+    const [recorded, submissions] = await this.db.batch([
+      this.db.prepare(`INSERT INTO audit_log (id, actor_id, action, target, metadata, created_at)
+        SELECT ?, ?, 'document.delete', ?, ?, ? FROM documents d
+        WHERE d.project_id = ? AND d.language IS ? AND d.id = ?
+        AND (SELECT count(*) FROM submissions s WHERE s.project_id = d.project_id AND s.document_id = d.id) = ?`)
+        .bind(auditId, this.actor.id, `${project.id}:${documentId}`, metadata, new Date().toISOString(), project.id, project.language, documentId, expectedSubmissions),
+      this.db.prepare(`DELETE FROM submissions WHERE project_id = ? AND document_id = ? AND ${confirmed}`)
+        .bind(project.id, documentId, auditId),
+      this.db.prepare(`DELETE FROM documents WHERE project_id = ? AND language IS ? AND id = ? AND ${confirmed}`)
+        .bind(project.id, project.language, documentId, auditId),
+    ]);
+    if (!changed(recorded)) {
       const document = await this.db.prepare("SELECT 1 FROM documents WHERE project_id = ? AND language IS ? AND id = ?").bind(project.id, project.language, documentId).first();
       if (!document) throw new ApiError(404, "Document not found.");
-      throw new ApiError(409, "This document has saved submissions and cannot be deleted.");
+      throw new ApiError(409, "The submission count changed. Nothing was deleted. Review the updated count before confirming again.");
     }
-    await this.audit("document.delete", `${project.id}:${documentId}`, { language: project.language });
-    return { ok: true };
+    return { ok: true, deletedSubmissions: submissions.meta.changes };
   }
   private async deleteUnsubmittedDocuments(input: Record<string, unknown>) {
     const project = await this.projectScope(input.projectId, input.language, true);
