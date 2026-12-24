@@ -168,7 +168,7 @@ export class AnnotationService {
     if (!doc) throw new ApiError(404, "Document not found.");
     const id = crypto.randomUUID();
     const savedAt = new Date().toISOString();
-    // One atomic, immutable record contains the complete five-criterion submission.
+    // One atomic, immutable record contains the complete submission.
     // Membership, document existence and the original permanent qualification
     // are rechecked inside the INSERT. Later answer keys do not require retesting.
     const result = await this.db.prepare(`INSERT INTO submissions (id, project_id, document_id, user_id, request_id, payload, qualification_version, saved_at)

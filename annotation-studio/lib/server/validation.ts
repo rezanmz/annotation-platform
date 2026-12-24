@@ -2,8 +2,11 @@ import { CRITERIA } from "../guidelines";
 import { EVIDENCE_CRITERION, isCannotAssessReason, requiresComment, validScore, type CannotAssessReason, type RatingScore } from "../scoring";
 
 export const CRITERION_IDS = CRITERIA.map(criterion => criterion.id);
-// Only used when comparing a retry with an immutable, pre-evidence submission.
-const LEGACY_IDS = ["grounding", "precision", "numerical_fidelity", "search_realism", "standalone_clarity", "information_value", "focus_formulation", "linguistic_quality"];
+// Keep the original order when comparing retries with immutable, older submissions.
+const PREVIOUS_RUBRICS = [
+  [EVIDENCE_CRITERION, "search_realism", "standalone_clarity", "focus_formulation", "linguistic_quality"],
+  ["grounding", "precision", "numerical_fidelity", "search_realism", "standalone_clarity", "information_value", "focus_formulation", "linguistic_quality"],
+];
 export type Domain = "legal" | "chemistry";
 export type Rating = { criterionId: string; score: RatingScore; comment: string; cannotAssessReason?: CannotAssessReason };
 
@@ -25,8 +28,9 @@ export function validId(value: unknown, label = "ID"): string {
 }
 export function validateSubmission(body: Record<string, unknown>, replay: boolean) {
   const ratings = body.ratings;
-  const ids = replay && Array.isArray(ratings) && ratings.length === LEGACY_IDS.length ? LEGACY_IDS : CRITERION_IDS;
-  if (!Array.isArray(ratings) || ratings.length !== ids.length) throw new ApiError(400, "Complete the evidence check and all four question ratings.");
+  const previous = replay && Array.isArray(ratings) ? PREVIOUS_RUBRICS.find(ids => ids.length === ratings.length) : undefined;
+  const ids = previous ?? CRITERION_IDS;
+  if (!Array.isArray(ratings) || ratings.length !== ids.length) throw new ApiError(400, "Complete the evidence check and all five question ratings, including Grounding.");
   const byId = new Map<string, Rating>();
   for (const entry of ratings) {
     const row = object(entry);

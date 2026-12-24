@@ -59,7 +59,7 @@ export function GuidelineManager({ domain, actorId }: { domain: string; actorId:
 
   return <section className="admin-card">
     <div className="admin-section-heading">
-      <div><p className="admin-eyebrow">REFERENCE DOCUMENTS</p><h2>{LABELS[domain] ?? domain}</h2><p>Upload the complete PDF with the qualification questions on its final page. Annotators receive the preceding pages.</p></div>
+      <div><p className="admin-eyebrow">REFERENCE DOCUMENTS</p><h2>{LABELS[domain] ?? domain}</h2><p>Upload a PDF containing only the annotation instructions. Annotators see every page and take the qualification test separately on the website.</p></div>
       <BookOpen size={25} aria-hidden="true" />
     </div>
     <div className="admin-account-fields">

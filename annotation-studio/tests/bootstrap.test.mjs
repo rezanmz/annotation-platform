@@ -45,6 +45,8 @@ test('supplied PDFs and corpus keys replace practice materials once and preserve
   await bootstrap();
   assert.equal(Buffer.from(bytes('legal')).toString(), '%PDF-1.7 legal fixture');
   assert.equal(Buffer.from(bytes('chemistry')).toString(), '%PDF-1.7 chemistry fixture');
+  assert.equal(db.prepare(`SELECT count(*) AS n FROM guidelines g JOIN material_imports m
+    ON m.name = 'guideline-instructions/' || g.domain AND m.sha256 = g.sha256`).get().n, 2);
   assert.deepEqual(JSON.parse(active('legal').answers), [legal[1], legal[0], ...legal.slice(2)]);
   assert.deepEqual(JSON.parse(active('chemistry').answers), supplied.chemistry);
   assert.equal(db.prepare('SELECT version FROM qualifications').get().version, 'practice');

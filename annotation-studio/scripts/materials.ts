@@ -64,7 +64,12 @@ export function installMaterials(db: DatabaseSync, messages: string[]) {
       continue;
     }
     const sha256 = digest(bytes);
-    if (hasSupplied && !newRevision(db, name, sha256)) continue;
+    if (hasSupplied) {
+      if (!newRevision(db, name, sha256)) continue;
+      // New standard and custom guides are instructions only. Previously imported
+      // revisions keep their legacy format until replaced.
+      newRevision(db, `guideline-instructions/${domain}`, sha256);
+    }
     db.prepare(`INSERT INTO guidelines (domain, bytes, sha256, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(domain) DO UPDATE SET bytes = excluded.bytes, sha256 = excluded.sha256, updated_at = excluded.updated_at
       WHERE guidelines.sha256 <> excluded.sha256`).run(domain, bytes, sha256, new Date().toISOString());

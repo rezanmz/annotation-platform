@@ -68,7 +68,7 @@ const actors = {
 };
 const keys = ['A', 'B', 'C', 'D', 'A', 'B', 'C', 'D', 'A', 'B'];
 const answers = Object.fromEntries(keys.map((value, index) => [String(index + 1), value]));
-const criteria = ['evidence_sufficiency', 'search_realism', 'standalone_clarity', 'focus_formulation', 'linguistic_quality'];
+const criteria = ['evidence_sufficiency', 'grounding', 'search_realism', 'standalone_clarity', 'focus_formulation', 'linguistic_quality'];
 const input = (id = 'submission-1') => ({ requestId: id, ratings: criteria.map((criterionId) => ({
   criterionId, score: criterionId === 'evidence_sufficiency' ? 'yes' : 4, comment: '',
 })), comment: '' });
@@ -210,14 +210,14 @@ test('lost server acknowledgement after committed save recovers the original rec
   } finally { db.close(); }
 });
 
-test('the server requires one evidence verdict and four distinct question scores with explanations when needed', async () => {
+test('the server requires one evidence verdict and five distinct question scores with explanations when needed', async () => {
   const { db, alice, eve } = await setup();
   try {
     await alice.qualify('eurlex', { answers }); await eve.qualify('chemistry', { answers });
     const cases = [];
     let p = input(); p.ratings.pop(); cases.push(p);
     p = input(); p.ratings[4] = p.ratings[0]; cases.push(p);
-    p = input(); p.ratings[0] = { criterionId: 'grounding', score: 4, comment: '' }; cases.push(p);
+    p = input(); p.ratings[1].criterionId = 'precision'; cases.push(p);
     for (const score of [4, 'maybe', 'YES', '', undefined, null]) {
       p = input(); p.ratings[0].score = score; p.ratings[0].comment = 'Reason'; cases.push(p);
     }
@@ -231,12 +231,13 @@ test('the server requires one evidence verdict and four distinct question scores
       complete.ratings[2].score = 5;
       delete complete.ratings[2].comment;
       complete.ratings[1].score = 3;
-      complete.ratings[1].comment = 'An important qualification is omitted.';
+      complete.ratings[1].comment = 'The question assumes a date that the document leaves unspecified.';
       complete.ratings.reverse();
       assert.ok((await actor.submit(project, 'doc-1', complete)).id);
       const { submission } = await actor.document(project, 'doc-1');
       assert.deepEqual(submission.ratings.map(rating => rating.criterionId), criteria);
       assert.equal(submission.ratings[0].score, 'partially');
+      assert.equal(submission.ratings[1].score, 3);
     }
   } finally { db.close(); }
 });
@@ -248,19 +249,36 @@ test('both domains enforce Cannot assess reasons on question scores and preserve
       await actor.qualify(project, { answers });
       const p = input();
       p.ratings[0].score = 'no';
-      p.ratings[1] = { criterionId: 'search_realism', score: null, comment: 'Required appendix is missing.' };
+      p.ratings[1] = { criterionId: 'grounding', score: null, comment: 'Required appendix is missing.' };
       for (const reason of [undefined, 'known_error', 'not_applicable']) {
         p.ratings[1].cannotAssessReason = reason;
         await assert.rejects(actor.submit(project, 'doc-1', p), expectStatus(400));
       }
       p.ratings[1].cannotAssessReason = 'missing_material';
-      p.ratings[4] = { criterionId: 'linguistic_quality', score: null, comment: '', cannotAssessReason: 'insufficient_expertise' };
+      p.ratings[5] = { criterionId: 'linguistic_quality', score: null, comment: '', cannotAssessReason: 'insufficient_expertise' };
       await assert.rejects(actor.submit(project, 'doc-1', p), expectStatus(400));
-      p.ratings[4].comment = 'I cannot judge the specialized terminology.';
+      p.ratings[5].comment = 'I cannot judge the specialized terminology.';
       const saved = await actor.submit(project, 'doc-1', p);
       assert.equal((await actor.submit(project, 'doc-1', p)).id, saved.id);
       assert.deepEqual((await admin.export(project)).annotations[0].ratings, p.ratings);
     }
+  } finally { db.close(); }
+});
+
+test('five-criterion reviews without grounding stay readable and retryable but cannot be newly submitted', async () => {
+  const { db, alice, admin } = await setup();
+  try {
+    await alice.qualify('eurlex', { answers });
+    const old = input('before-grounding');
+    old.ratings = old.ratings.filter(rating => rating.criterionId !== 'grounding');
+    await assert.rejects(alice.submit('eurlex', 'doc-1', old), expectStatus(400));
+    db.sqlite.prepare('INSERT INTO submissions (id,project_id,document_id,user_id,request_id,payload,qualification_version,saved_at) VALUES (?,?,?,?,?,?,?,?)')
+      .run('saved', 'eurlex', 'doc-1', 'alice', old.requestId, JSON.stringify({ ratings: old.ratings, comment: old.comment }), 'v1', '2026-01-01');
+    assert.deepEqual((await alice.document('eurlex', 'doc-1')).submission.ratings, old.ratings);
+    assert.equal((await alice.submit('eurlex', 'doc-1', { ...old, ratings: [...old.ratings].reverse() })).id, 'saved');
+    await assert.rejects(alice.submit('eurlex', 'doc-1', { ...old, comment: 'Changed' }), expectStatus(409));
+    await assert.rejects(alice.submit('eurlex', 'doc-1', input(old.requestId)), expectStatus(409));
+    assert.deepEqual((await admin.export('eurlex')).annotations[0].ratings, old.ratings);
   } finally { db.close(); }
 });
 

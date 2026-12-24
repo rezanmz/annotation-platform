@@ -9,11 +9,11 @@
       },
       {
         "value": "B",
-        "label": "A 1–5 score for each of the five criteria"
+        "label": "A 1–5 score for each of the six criteria"
       },
       {
         "value": "C",
-        "label": "One evidence judgment and four question scores"
+        "label": "One evidence judgment and five question scores"
       },
       {
         "value": "D",
@@ -155,23 +155,23 @@
   },
   {
     "id": "8",
-    "question": "A question is clear and well focused, but the evidence is incomplete. How do you score it?",
+    "question": "The full document supports the facts a question assumes, but the quoted evidence omits the answer. How do you judge Grounding?",
     "options": [
       {
         "value": "A",
-        "label": "Lower every question score."
+        "label": "Give Grounding a 1 because the quote omits the answer."
       },
       {
         "value": "B",
-        "label": "Judge evidence sufficiency and each question criterion independently."
+        "label": "Check the assumptions against the full document and judge evidence sufficiency separately."
       },
       {
         "value": "C",
-        "label": "Select Cannot assess for all four question criteria."
+        "label": "Select Cannot assess whenever the quote omits the answer."
       },
       {
         "value": "D",
-        "label": "Raise the evidence judgment because the question is clear."
+        "label": "Use only the quoted evidence for both judgments."
       }
     ]
   },

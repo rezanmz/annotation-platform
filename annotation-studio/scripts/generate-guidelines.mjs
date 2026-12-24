@@ -4,10 +4,10 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PDFDocument, PageSizes, StandardFonts, rgb } from "pdf-lib";
-import { CRITERIA, QUESTIONS } from "../lib/guidelines.ts";
+import { CRITERIA } from "../lib/guidelines.ts";
 
 const destination = process.argv[2] ?? fileURLToPath(new URL("../../", import.meta.url));
-const [evidenceCheck, ...checks] = CRITERIA;
+const [evidenceCheck, groundingCheck, ...checks] = CRITERIA;
 const domains = {
   legal: {
     name: "Legal",
@@ -18,6 +18,19 @@ const domains = {
       ["Registered operators must file the annual report.", "The duty is clear. The excerpt leaves the filing deadline open."],
       ["The authority retains annual reports for five years.", "Retention tells us neither who files the report nor when it is due."],
     ],
+    grounding: {
+      guidance: "Check who must act, which rules apply and whether a measure was proposed or adopted. Keep any conditions or exceptions that affect the claim.",
+      document: "Registered operators must file their annual report with the transport authority. The report is due by 31 March. The committee rejected a proposal to move the deadline to 30 June.",
+      examples: [
+        [4, "Which filing deadline did the committee consider and reject?", "The document confirms that the committee rejected a proposed deadline."],
+        [1, "When did the new deadline of 30 June take effect?", "The question assumes that the deadline changed. The proposal was rejected."],
+        [4, "Did the committee adopt the proposed deadline of 30 June?", "The question asks the reader to check whether the proposal passed. A negative answer is valid."],
+      ],
+      question: "By what date must registered operators file their annual report?",
+      evidence: "Registered operators must file their annual report with the transport authority.",
+      missing: "The passage gives the filing duty but omits the deadline.",
+      supported: "The document confirms that registered operators must file an annual report. The date is what the question asks for.",
+    },
     checks: [
       ["Look for a practical legal or policy need. A simple question about a duty, date or exception can be useful. Length, difficulty and public importance alone add no value.",
         [4, "Which operators may file a simplified annual report?", "A practitioner could use this to check eligibility."],
@@ -43,6 +56,19 @@ const domains = {
       ["In the coating trial, the initial drying stage lasted 20 minutes.", "The excerpt gives the duration but leaves out the temperature."],
       ["In the coating trial, the final curing stage lasted 30 minutes at 80 °C.", "Both values describe a different stage. Neither resolves the request."],
     ],
+    grounding: {
+      guidance: "Check the substances, experimental stages, units and conditions. Distinguish a planned experiment from one the researchers actually performed.",
+      document: "The coating trial included an initial drying stage. The coating dried for 20 minutes at 60 °C. The team proposed a second trial at 80 °C but never performed it.",
+      examples: [
+        [4, "What temperature did the team propose for the second trial?", "The document confirms that the team proposed a second trial."],
+        [1, "How long did the coating dry in the second trial at 80 °C?", "The question assumes that the team performed a trial that never took place."],
+        [4, "Did the team perform the proposed trial at 80 °C?", "The question asks the reader to check whether the trial took place. A negative answer is valid."],
+      ],
+      question: "How long did the initial drying stage last in the coating trial?",
+      evidence: "The coating trial included an initial drying stage.",
+      missing: "The passage identifies the drying stage but omits its duration.",
+      supported: "The document confirms that the trial included an initial drying stage. The duration is what the question asks for.",
+    },
     checks: [
       ["Consider whether a researcher or practitioner would seek this information. A simple question can meet a genuine need. Check whether the question already states everything it asks for.",
         [4, "What temperature was used for the initial drying of the coating?", "The temperature helps a researcher compare trial conditions."],
@@ -76,6 +102,13 @@ const scale = [
 
 // Apply the same scale to each dimension before showing its question and examples.
 const scoreGuidance = {
+  grounding: [
+    "All assumptions are supported. The wording preserves a subtle but important distinction.",
+    "All assumptions are supported, or the question makes no factual assumptions.",
+    "A minor detail has weak support. The main premise is sound.",
+    "An important assumption lacks support and needs substantial correction.",
+    "The document contradicts the central premise or gives no basis for it.",
+  ],
   search_realism: [
     "The request has exceptional practical value. You can explain what makes it stand out.",
     "An expert has a clear, plausible reason to seek this information.",
@@ -115,6 +148,7 @@ async function generate(domain) {
   // Avoid timestamp-only changes when startup checks the supplied files for revisions.
   const pdf = await PDFDocument.create({ updateMetadata: false });
   pdf.setTitle(`${domain.name} annotation guidelines`);
+  pdf.setSubject("Annotation Studio instructions");
   pdf.setLanguage("en");
   const sans = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
@@ -137,11 +171,10 @@ async function generate(domain) {
   function fit(y, limit) {
     if (y > limit) throw new Error(`${domain.name} page ${pdf.getPageCount()} exceeds a section by ${y - limit} points.`);
   }
-  function newPage(number) {
+  function newPage() {
     page = pdf.addPage(PageSizes.A4);
     text("QUESTION ANNOTATION GUIDELINES", margin, 31, 7.8, sans, muted);
-    // The fourth page is available only in the administrator's copy.
-    const footer = `${domain.name} guidelines    •    ${number ? number + " / 3" : "Qualification"}`;
+    const footer = `${domain.name} guidelines    •    ${pdf.getPageCount()} / 4`;
     page.drawText(footer, { x: right - sans.widthOfTextAtSize(footer, 8), y: height - 816, size: 8, font: sans, color: muted });
   }
   function table(y, label, rows, columnWidth = 136) {
@@ -169,11 +202,19 @@ async function generate(domain) {
     return y;
   }
 
-  // Explain both scales before any of the five assessment questions.
-  newPage(1);
+  function questionCheck(y, number, check, guide) {
+    y = text(`${number}. ${check.name}`, margin, y, 13, bold, navy);
+    y = text(guide, margin, y + 4);
+    const rows = scoreGuidance[check.id].map((meaning, index) => [String(5 - index), meaning]);
+    y = table(y, "Score", rows, 49);
+    return text(check.question, margin, y + 21, 11, bold, navy);
+  }
+
+  // Explain both scales before any of the six assessment questions.
+  newPage();
   text(`Guidelines for reviewing ${domain.name.toLowerCase()} questions`, margin, 60, 16, bold, navy);
-  let y = text("Decide how much of the question the evidence answers. Then rate the question itself on four criteria. Judge each criterion independently. A clear, useful question can have incomplete evidence.", margin, 81);
-  y = text("Scoring the question (criteria 2–5)", margin, y + 10, 12.5, bold, navy);
+  let y = text("Decide how much of the question the evidence answers. Then rate the question itself on five criteria. Judge each criterion independently. A clear, useful question can have incomplete evidence.", margin, 81);
+  y = text("Scoring the question (criteria 2–6)", margin, y + 10, 12.5, bold, navy);
   y = table(y - 6, "Score", scale);
   y = text("Explain each score of 1, 2 or 3. Comments are optional for 4 and 5.", margin, y + 17, 10.5, bold, navy);
   y = text("Choose “Cannot assess” only if missing material or insufficient expertise prevents you from judging a question criterion. Select the reason and explain what is missing.", margin, y + 4);
@@ -190,16 +231,31 @@ async function generate(domain) {
   }
   fit(y, 798);
 
+  newPage();
+  const grounding = domain.grounding;
+  y = questionCheck(59, 2, groundingCheck, `Identify the facts the question treats as true. Check each one against the full document. Do not rely on outside knowledge. ${grounding.guidance}`);
+  y = text("A question can ask you to verify a claim that turns out to be false. Only score the facts it takes for granted.", margin, y + 5);
+  y = text("Document", margin, y + 16, 11, bold, navy);
+  y = example(y + 5, grounding.document);
+  for (const [score, quote, note] of grounding.examples) {
+    y = example(y + 13, quote, score, note);
+  }
+  y = text("How grounding and evidence sufficiency can differ", margin, y + 24, 13, bold, navy);
+  y = text("Use the same document. This time the quoted evidence includes only its first sentence.", margin, y + 5);
+  y = text("Question", margin, y + 9, 10.5, bold);
+  y = example(y + 3, grounding.question);
+  y = text("Evidence", margin, y + 9, 10.5, bold);
+  y = example(y + 3, grounding.evidence);
+  y = text(`Evidence sufficiency — No. ${grounding.missing}`, margin, y + 10);
+  y = text(`Grounding — 4/5. ${grounding.supported}`, margin, y + 6);
+  fit(y, 798);
+
   for (const offset of [0, 2]) {
-    newPage(offset ? 3 : 2);
+    newPage();
     y = 59;
     for (let i = offset; i < offset + 2; i++) {
       const [guide, ...examples] = domain.checks[i];
-      y = text(`${i + 2}. ${checks[i].name}`, margin, y, 13, bold, navy);
-      y = text(guide, margin, y + 4);
-      const rows = scoreGuidance[checks[i].id].map((meaning, index) => [String(5 - index), meaning]);
-      y = table(y, "Score", rows, 49);
-      y = text(checks[i].question, margin, y + 21, 11, bold, navy);
+      y = questionCheck(y, i + 3, checks[i], guide);
       for (const [score, quote, note] of examples) {
         y = example(y + 12, quote, score, note);
       }
@@ -207,25 +263,13 @@ async function generate(domain) {
     }
     if (offset) {
       y = text("Record your judgments", margin, y, 13, bold, navy);
-      y = text("Check that you have selected Yes, Partially or No for the evidence and rated each of the four question criteria. If the passage lacks a requested fact, choose Partially or No according to what it does supply.", margin, y + 4);
+      y = text("Check that you have selected Yes, Partially or No for the evidence and rated each of the five question criteria. If the passage lacks a requested fact, choose Partially or No according to what it does supply.", margin, y + 4);
       y = text("For each score of 1, 2 or 3, identify the problem in that criterion’s comment and suggest a specific correction.", margin, y + 7);
       y = example(y + 8, domain.note);
     }
     fit(y, 798);
   }
 
-  // The annotator reader strips exactly the final page. Keep all quiz items together.
-  newPage(null);
-  text("Qualification test", margin, 59, 13, bold, navy);
-  text("Choose one option per question. All ten must be correct to qualify.", margin, 78);
-  for (const [i, item] of QUESTIONS.entries()) {
-    const top = 105 + 69 * i;
-    fit(text(`${item.id}. ${item.question}`, margin, top, 10, bold), top + 14);
-    for (const [j, option] of item.options.entries()) {
-      text(option.value, margin + 14, top + 14 + 11 * j, 9, bold, navy);
-      fit(text(option.label, margin + 30, top + 14 + 11 * j, 9.5), top + 27 + 11 * j);
-    }
-  }
   return pdf.save();
 }
 

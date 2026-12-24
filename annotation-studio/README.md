@@ -60,9 +60,8 @@ configured. The health endpoint is `/api/health`.
   work), and creates additional administrators.
 - `/admin` → **Projects** creates, edits, and removes projects (only when empty); each project uses
   the legal or chemistry guideline domain.
-- `/admin` → **Guidelines** uploads, replaces, downloads, or removes the legal and chemistry
-  guideline PDFs. SQLite stores the originals, including the final qualification page. The
-  annotator reader, PDF downloads, and sample workspace show only the preceding guideline pages.
+- Under **Guidelines**, upload a PDF containing just the instructions. Annotators see all
+  instruction pages. They take the ten-question qualification test separately on the website.
 - `/admin` → **Administrators** creates and manages administrator accounts.
 - Disabled accounts cannot sign in and existing sessions stop working. Password resets and account
   erasure revoke sessions.
@@ -95,11 +94,13 @@ Reviewers use only the question and evidence to decide whether the passage suppl
 or none of the requested information. The `evidence_sufficiency` rating stores `yes`, `partially`,
 or `no` in its `score` field. Comments are optional for this rating.
 
-Reviewers independently score search realism, standalone clarity, focus and formulation, and
-linguistic quality from 1 to 5. Comments are required for 1–3 and optional for 4–5.
+Reviewers score five aspects of the question from 1 to 5. For **Grounding**, they check
+“Are the factual assumptions in the question supported by the document?” against the full
+document. They also rate search realism, standalone clarity, focus and formulation, and
+linguistic quality. Comments are required for 1–3 and optional for 4–5.
 “Cannot assess” requires a choice of missing material or insufficient expertise and an explanation.
 
-Submitting saves that document immediately. One immutable row stores all five ratings, criterion
+Submitting saves that document immediately. One immutable row stores all six ratings, criterion
 comments, and the document comment. A unique constraint allows one submission per annotator/document
 and one use of a request ID per annotator. Retries with the same request ID and payload return the
 original receipt; conflicting retries return 409 and never overwrite. The save statement rechecks

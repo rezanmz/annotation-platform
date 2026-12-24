@@ -64,6 +64,16 @@ const blankDraft = (): Draft => ({ ratings: [], comment: '', requestId: crypto.r
 function draftKey(userId: string, project: AssignedProject, documentId: string) {
   return `annotation-draft:v3:${JSON.stringify([userId, project.id, project.language, documentId])}`;
 }
+function recoverDraft(key: string): Draft | null {
+  try {
+    const draft: Draft = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (!draft || !Array.isArray(draft.ratings) || typeof draft.comment !== 'string' || typeof draft.requestId !== 'string') return null;
+    // We only recover drafts after a read confirms there is no saved submission.
+    // An unconfirmed draft from the previous rubric needs a new Grounding rating.
+    if (draft.pending && !draft.ratings.some(rating => rating.criterionId === 'grounding')) draft.pending = false;
+    return draft;
+  } catch { return null; }
+}
 function ProjectIcon({ id, size = 19 }: { id: string; size?: number }) {
   return id === 'chemistry' ? <FlaskConical size={size} /> : id === 'un' ? <Globe2 size={size} /> : <Scale size={size} />;
 }
@@ -232,10 +242,8 @@ export default function AnnotationApp({ demo }: { demo: boolean }) {
       if (loaded.submission) loadedDraft = { ratings: loaded.submission.ratings || [], comment: loaded.submission.comment || '', requestId: loaded.submission.requestId };
       let recovered = false;
       if (!demo && !loaded.submission && user) {
-        try {
-          const stored = localStorage.getItem(draftKey(user.id, p, loaded.id));
-          if (stored) { const parsed = JSON.parse(stored); if (Array.isArray(parsed.ratings) && typeof parsed.comment === 'string' && typeof parsed.requestId === 'string') { loadedDraft = parsed; recovered = true; } }
-        } catch { /* A damaged recovery draft never changes server data. */ }
+        const stored = recoverDraft(draftKey(user.id, p, loaded.id));
+        if (stored) { loadedDraft = stored; recovered = true; }
       }
       setDoc(loaded); setDraft(loadedDraft); setReceipt(loaded.submission || null); setDirty(recovered); setExpanded([]); setView('workspace');
     } catch (e) {
@@ -272,7 +280,8 @@ export default function AnnotationApp({ demo }: { demo: boolean }) {
           let recoveredDraft = blankDraft(); let recovered = false;
           if (loaded.submission) recoveredDraft = { ratings: loaded.submission.ratings || [], comment: loaded.submission.comment || '', requestId: loaded.submission.requestId };
           else if (!demo && user) {
-            try { const item = localStorage.getItem(draftKey(user.id, activeProject, next.id)); if (item) { const parsed = JSON.parse(item); if (Array.isArray(parsed.ratings) && typeof parsed.comment === 'string' && typeof parsed.requestId === 'string') { recoveredDraft = parsed; recovered = true; } } } catch { /* Recovery is optional. */ }
+            const stored = recoverDraft(draftKey(user.id, activeProject, next.id));
+            if (stored) { recoveredDraft = stored; recovered = true; }
           }
           setDoc(loaded); setDraft(recoveredDraft); setReceipt(loaded.submission || null); setDirty(recovered);
         }
@@ -338,6 +347,10 @@ export default function AnnotationApp({ demo }: { demo: boolean }) {
     if (updated.score !== null) delete updated.cannotAssessReason;
     setDraft({ ...draft, ratings: [...draft.ratings.filter(r => r.criterionId !== id), updated] }); setDirty(true); setError('');
   }
+  // Read-only reviews show only the criteria recorded at submission time.
+  const displayedCriteria = receipt?.ratings
+    ? CRITERIA.filter(criterion => receipt.ratings?.some(rating => rating.criterionId === criterion.id))
+    : CRITERIA;
   const invalidRatings = CRITERIA.filter(c => {
     const rating = draft?.ratings.find(r => r.criterionId === c.id);
     return !rating || !validScore(c.id, rating.score) || (requiresComment(rating.score) && !rating.comment.trim())
@@ -431,7 +444,7 @@ export default function AnnotationApp({ demo }: { demo: boolean }) {
             <div className="page-heading compact-heading"><div><div className="eyebrow">{assignmentName(project).toUpperCase()} · YOUR WORK</div><h1>Every review, accounted for.</h1><p>{demo ? 'Preview submissions from this demo session.' : 'These are your own submitted annotations. Other annotators’ ratings are private.'}</p></div></div><div className="white-card submission-list"><div className="section-heading"><h2>My submissions</h2><span>{projectData?.documents.filter(d => d.submitted).length || 0} documents</span></div>{projectData?.documents.filter(d => d.submitted).length ? projectData.documents.filter(d => d.submitted).map(d => <button className="submission-row" key={d.id} onClick={() => openDocument(d)}><span className="submission-check"><CheckCircle2 size={20} /></span><div><strong {...contentLanguage(project.language)}>{d.title}</strong><small>{d.id}</small></div><span>{demo ? 'Previewed' : 'Submitted'}</span><ArrowRight size={17} /></button>) : <div className="empty-state"><FileCheck2 size={32} strokeWidth={1.2} /><h3>No submissions yet</h3><p>Submit your first document to see its saved annotation here.</p><button className="button button-secondary" onClick={() => navigate('workspace')}>Back to workspace <ArrowRight size={15} /></button></div>}</div>
           </> : project && !projectData?.qualification.passed ? <div className="empty-state"><LockKeyhole size={32} /><h2>Start with the guideline</h2><p>Complete the qualification test to unlock this project’s documents.</p><button className="button" onClick={() => setView(projectData?.qualification.guidelineRead ? 'qualification' : 'guidelines')}>Continue onboarding <ArrowRight size={16} /></button></div> : doc && draft && project ? <>
             <OnboardingSteps current={3} guidelineRead={true} passed={true} />
-            <div className="annotation-heading"><div><div className="eyebrow"><span className={`project-dot ${project.id}`} />{assignmentName(project).toUpperCase()}<span className="eyebrow-divider">/</span>QUALITY EVALUATION</div><h1>Review the question and evidence</h1><p>Use only the quoted passage to decide whether the question can be answered.</p></div><button className="button button-secondary guideline-button" onClick={() => navigate('guidelines')}><BookOpen size={16} />Annotation guide <ArrowRight size={14} /></button></div>
+            <div className="annotation-heading"><div><div className="eyebrow"><span className={`project-dot ${project.id}`} />{assignmentName(project).toUpperCase()}<span className="eyebrow-divider">/</span>QUALITY EVALUATION</div><h1>Review the question and evidence</h1><p>Judge evidence sufficiency from the quoted passage alone. Check factual assumptions against the full document.</p></div><button className="button button-secondary guideline-button" onClick={() => navigate('guidelines')}><BookOpen size={16} />Annotation guide <ArrowRight size={14} /></button></div>
             <div className="document-toolbar"><div className="document-counter"><FileText size={18} /><strong>Document {String(activeIndex + 1).padStart(2, '0')}</strong><span>of {String(projectData?.documents.length || 0).padStart(2, '0')}</span><span className="toolbar-divider" /><span className="doc-id">{doc.id}</span></div><div className="document-toolbar-right"><span className={`document-status ${receipt ? 'status-saved' : ''}`}>{receipt ? <CheckCircle2 size={14} /> : <span className="status-dot" />}{receipt ? (demo ? 'Preview complete' : 'Submitted') : draft.pending ? 'Save unconfirmed' : dirty ? 'Unsubmitted changes' : 'Ready for review'}</span><button className="icon-button bordered" aria-label="Previous document" disabled={activeIndex <= 0 || saving} onClick={() => projectData && openDocument(projectData.documents[activeIndex - 1])}><ArrowLeft size={15} /></button><button className="icon-button bordered" aria-label="Next document" disabled={!projectData || activeIndex >= projectData.documents.length - 1 || saving} onClick={() => projectData && openDocument(projectData.documents[activeIndex + 1])}><ArrowRight size={15} /></button></div></div>
             <div className="annotation-layout">
               <section className="document-column" aria-label="Question and evidence">
@@ -444,10 +457,10 @@ export default function AnnotationApp({ demo }: { demo: boolean }) {
                 </section>
                 <div className="reading-tip">
                   <span className="tip-icon"><CircleHelp size={17} /></span>
-                  <p><strong>Judge each criterion independently.</strong> A good question can have incomplete evidence. Leave gaps in the passage unfilled, even if you know the answer.</p>
+                  <p><strong>Judge each criterion independently.</strong> The document may support a question’s assumptions even when the quoted passage leaves part of the question unanswered.</p>
                 </div>
                 <details key={doc.id} className="source-card">
-                  <summary><FileText size={15} />Full document for reference<ChevronDown size={15} /></summary>
+                  <summary><FileText size={15} />Full document for grounding<ChevronDown size={15} /></summary>
                   <h2 {...contentLanguage(project.language)}>{doc.title}</h2>
                   {demo && <p className="sample-disclaimer">Illustrative sample</p>}
                   <p className="source-text" {...contentLanguage(project.language)}>{doc.source}</p>
@@ -456,8 +469,8 @@ export default function AnnotationApp({ demo }: { demo: boolean }) {
               <section className="evaluation-column" aria-label="Annotation form">
                 <div className="evaluation-card">
                   <div className="evaluation-heading">
-                    <div><h2>Quality assessment <span>{CRITERIA.length} criteria</span></h2>
-                      <p>Check the evidence, then score each aspect of the question from 1 to 5.</p>
+                    <div><h2>Quality assessment <span>{displayedCriteria.length} criteria</span></h2>
+                      <p>{receipt && displayedCriteria.length < CRITERIA.length ? 'This review was saved before Grounding was added.' : 'Check the evidence, then score each aspect of the question from 1 to 5.'}</p>
                     </div>
                     <button className="icon-button" aria-label="Show scoring scale" aria-expanded={showScale} title="Scoring scale" onClick={() => setShowScale(!showScale)}><CircleHelp size={16} /></button>
                   </div>
@@ -466,7 +479,7 @@ export default function AnnotationApp({ demo }: { demo: boolean }) {
                     <p>A 4 is fully successful. Reserve 5 for an exceptional strength you can explain.</p>
                   </div>}
                   <div className="score-reminder"><MessageSquare size={14} /><span>Explain scores 1–3 and “Cannot assess”. All other comments are optional.</span></div>
-                  <div className="criteria-list">{CRITERIA.map((criterion, index) => {
+                  <div className="criteria-list">{displayedCriteria.map((criterion, index) => {
                     const isEvidence = criterion.id === EVIDENCE_CRITERION;
                     const rating = draft.ratings.find(r => r.criterionId === criterion.id);
                     const needsComment = requiresComment(rating?.score);

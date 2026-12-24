@@ -75,8 +75,9 @@ export default function Onboarding({ project, qualification, mode, demo, questio
         <div className="guideline-reader-fallback"><BookOpen size={16} /><p>If the PDF does not appear or is difficult to read, <a href={pdfUrl} target="_blank" rel="noreferrer">open the guideline in a new tab</a>.</p></div>
       </section>
       <div className="guideline-reading-reminders"><strong>When recording your review</strong><ul>
-        <li>Use the evidence alone. Choose Yes if it answers the entire question, Partially if it answers only part, or No if it gives none of the requested information.</li>
-        <li>Rate the question on four criteria from 1 to 5. Explain scores 1–3. Other comments are optional.</li>
+        <li>Judge evidence sufficiency from the quoted passage alone. Choose Yes if it answers the entire question, Partially if it answers only part, or No if it gives none of the requested information.</li>
+        <li>For Grounding, use the full document to check the facts the question assumes.</li>
+        <li>Rate the question on five criteria from 1 to 5. Explain scores 1–3. Other comments are optional.</li>
         <li>For a question rating, choose “Cannot assess” only if missing material or insufficient expertise prevents a judgment. Explain what is missing.</li>
       </ul></div>
       <section className="guideline-acknowledgement">

@@ -19,7 +19,9 @@ export type GuidelineStatus = {
 };
 
 type Row = { bytes: Uint8Array; sha256: string; updated_at: string };
-const annotatorCopies = new Map<GuidelineDomain, { sourceHash: string; bytes: Uint8Array }>();
+type GuidelineSource = { bytes: Uint8Array; sha256: string; instructionsOnly: boolean };
+const annotatorCopies = new Map<GuidelineDomain, GuidelineSource>();
+const instructionsKey = (domain: GuidelineDomain) => `guideline-instructions/${domain}`;
 
 export function isGuidelineDomain(value: string): value is GuidelineDomain {
   return value === "legal" || value === "chemistry";
@@ -29,32 +31,46 @@ function pathFor(domain: GuidelineDomain): string {
   return join(guidelinesDir(), `${domain}.pdf`);
 }
 
-/** Guidelines are stored in SQLite so Litestream and database snapshots cover them. */
-export async function readGuideline(domain: GuidelineDomain): Promise<Uint8Array> {
+/** Read the instructions-only flag and corresponding PDF as one consistent revision. */
+async function guidelineSource(domain: GuidelineDomain): Promise<GuidelineSource> {
   const db = getDatabase();
-  const row = await db.prepare("SELECT bytes FROM guidelines WHERE domain = ?").bind(domain).first<{ bytes: Uint8Array }>();
-  if (row?.bytes) return new Uint8Array(row.bytes);
+  const row = await db.prepare(`SELECT g.bytes, g.sha256, EXISTS (
+    SELECT 1 FROM material_imports WHERE name = ? AND sha256 = g.sha256
+  ) AS instructionsOnly FROM guidelines g WHERE g.domain = ?`)
+    .bind(instructionsKey(domain), domain).first<{ bytes: Uint8Array; sha256: string; instructionsOnly: number }>();
+  if (row) return { ...row, instructionsOnly: !!row.instructionsOnly };
   // A deleted supplied guide must not fall back to an older practice file.
   if (!await db.prepare("SELECT 1 FROM material_imports WHERE name = ?").bind(`guideline/${domain}`).first()) {
-    try { return new Uint8Array(await readFile(pathFor(domain))); }
+    try {
+      const bytes = await readFile(pathFor(domain));
+      return { bytes, sha256: createHash("sha256").update(bytes).digest("hex"), instructionsOnly: false };
+    }
     catch { /* No legacy file is available. */ }
   }
   throw new ApiError(503, "The project guideline is not installed on this server yet.");
 }
 
-async function annotatorPdf(domain: GuidelineDomain, original: Uint8Array, sourceHash: string, errorStatus: 400 | 503) {
+export async function readGuideline(domain: GuidelineDomain): Promise<Uint8Array> {
+  return (await guidelineSource(domain)).bytes;
+}
+
+async function annotatorPdf(domain: GuidelineDomain, original: GuidelineSource, errorStatus: 400 | 503) {
   const cached = annotatorCopies.get(domain);
-  if (cached?.sourceHash === sourceHash) return cached.bytes;
+  if (cached?.sha256 === original.sha256 && cached.instructionsOnly === original.instructionsOnly) return cached.bytes;
 
   try {
-    const source = await PDFDocument.load(original, { updateMetadata: false });
-    const instructionPages = source.getPageIndices().slice(0, -1);
-    if (!instructionPages.length) throw new ApiError(errorStatus, "The guideline needs at least one instruction page before the final qualification page.");
-    // Copy only the reading pages into a new file so the original test page is omitted from downloads, too.
+    const source = await PDFDocument.load(original.bytes, { updateMetadata: false });
+    const instructionPages = source.getPageIndices();
+    // Older copies bundled a final quiz. Generated guides identify their format
+    // in PDF metadata, and new uploads use a revision marker to keep the original intact.
+    if (!original.instructionsOnly && source.getSubject() !== "Annotation Studio instructions") instructionPages.pop();
+    if (!instructionPages.length) throw new ApiError(errorStatus, "The guideline needs at least one instruction page.");
+    // Rebuild the reader so removed legacy test pages cannot remain in the download.
     const reader = await PDFDocument.create({ updateMetadata: false });
+    reader.setSubject("Annotation Studio instructions");
     for (const page of await reader.copyPages(source, instructionPages)) reader.addPage(page);
     const bytes = await reader.save();
-    annotatorCopies.set(domain, { sourceHash, bytes });
+    annotatorCopies.set(domain, { ...original, bytes });
     return bytes;
   } catch (error) {
     if (error instanceof ApiError) throw error;
@@ -63,9 +79,7 @@ async function annotatorPdf(domain: GuidelineDomain, original: Uint8Array, sourc
 }
 
 export async function readAnnotatorGuideline(domain: GuidelineDomain) {
-  const original = await readGuideline(domain);
-  const sourceHash = createHash("sha256").update(original).digest("hex");
-  return annotatorPdf(domain, original, sourceHash, 503);
+  return annotatorPdf(domain, await guidelineSource(domain), 503);
 }
 
 export async function guidelineStatus(domain: GuidelineDomain): Promise<GuidelineStatus> {
@@ -80,16 +94,24 @@ export async function saveGuideline(domain: GuidelineDomain, bytes: Uint8Array):
   if (bytes.byteLength > MAX_BYTES) throw new ApiError(413, "Guideline PDFs are limited to 25 MB.");
   if (bytes.byteLength < 5 || Buffer.from(bytes.subarray(0, 5)).toString("latin1") !== "%PDF-") throw new ApiError(400, "The uploaded file is not a PDF.");
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  await annotatorPdf(domain, bytes, sha256, 400);
+  await annotatorPdf(domain, { bytes, sha256, instructionsOnly: true }, 400);
   const updatedAt = new Date().toISOString();
-  await getDatabase().prepare("INSERT INTO guidelines (domain, bytes, sha256, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(domain) DO UPDATE SET bytes = excluded.bytes, sha256 = excluded.sha256, updated_at = excluded.updated_at")
-    .bind(domain, bytes, sha256, updatedAt)
-    .run();
+  const db = getDatabase();
+  await db.batch([
+    db.prepare("INSERT INTO guidelines (domain, bytes, sha256, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(domain) DO UPDATE SET bytes = excluded.bytes, sha256 = excluded.sha256, updated_at = excluded.updated_at")
+      .bind(domain, bytes, sha256, updatedAt),
+    db.prepare("INSERT INTO material_imports (name, sha256) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET sha256 = excluded.sha256")
+      .bind(instructionsKey(domain), sha256),
+  ]);
   return { domain, exists: true, bytes: bytes.byteLength, updatedAt, sha256 };
 }
 
 export async function removeGuideline(domain: GuidelineDomain): Promise<void> {
-  await getDatabase().prepare("DELETE FROM guidelines WHERE domain = ?").bind(domain).run();
+  const db = getDatabase();
+  await db.batch([
+    db.prepare("DELETE FROM guidelines WHERE domain = ?").bind(domain),
+    db.prepare("DELETE FROM material_imports WHERE name = ?").bind(instructionsKey(domain)),
+  ]);
   annotatorCopies.delete(domain);
   // Remove any legacy file so the fallback cannot resurrect a deleted guideline.
   await rm(pathFor(domain), { force: true });

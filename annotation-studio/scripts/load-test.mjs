@@ -14,7 +14,7 @@ if (!base || !adminEmail || !adminPassword || answers.length !== 10) {
 }
 const stamp = Date.now().toString(36);
 const documentId = `load-${stamp}`;
-const criteria = ["evidence_sufficiency", "search_realism", "standalone_clarity", "focus_formulation", "linguistic_quality"];
+const criteria = ["evidence_sufficiency", "grounding", "search_realism", "standalone_clarity", "focus_formulation", "linguistic_quality"];
 const ratings = criteria.map((criterionId) => ({ criterionId, score: criterionId === "evidence_sufficiency" ? "yes" : 4, comment: "" }));
 
 async function post(path, body, cookie) {

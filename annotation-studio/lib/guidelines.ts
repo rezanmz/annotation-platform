@@ -13,6 +13,13 @@ export const CRITERIA = [
     chemistryDescription: "Use only the question and the evidence. Choose Yes if every requested detail is supported, Partially if some information is present but something essential is missing, or No if the passage provides none of the requested information. Check that the substances, units and experimental conditions match the request.",
   },
   {
+    id: "grounding",
+    name: "Grounding",
+    question: "Are the factual assumptions in the question supported by the document?",
+    description: "Use the full document to check who must act, which rule applies and whether a proposal was adopted. Judge only facts the question takes for granted. It may ask you to verify a claim that turns out to be false. Give 4 if there are no assumptions to check, 2 for an unsupported important detail and 1 for an unsupported or contradicted central premise.",
+    chemistryDescription: "Use the full document to check substances, experimental conditions and reported results. Distinguish a proposed trial from one that took place. Judge only facts the question takes for granted. It may ask you to verify a claim that turns out to be false. Give 4 if there are no assumptions to check, 2 for an unsupported important detail and 1 for an unsupported or contradicted central premise.",
+  },
+  {
     id: "search_realism",
     name: "Search realism",
     question: "Would an expert reasonably need this information?",
