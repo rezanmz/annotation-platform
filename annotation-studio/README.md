@@ -44,6 +44,10 @@ configured. The health endpoint is `/api/health`.
 - Each annotator has one active assignment. For EUR-Lex, UN, and Chemistry, select a project and a
   document language in `/admin`, then create or assign accounts under **Annotators**. Several
   reviewers can share an assignment and each sees only their own reviews.
+- The server checks the assigned project and language on each document request, including direct
+  links. An open review rechecks access every 15 seconds and when the tab regains focus. It hides
+  the review while returning to the tab or if access cannot be verified. A changed assignment
+  clears the old review. Text already seen or copied cannot be recalled.
 - Under **Documents**, choose the destination language and [import the CSV](#importing-evidence).
   Qualification is per annotator and project. Custom projects support project-only assignments.
 - To remove a question, find it under **Documents**, choose **Delete**, check the number of saved

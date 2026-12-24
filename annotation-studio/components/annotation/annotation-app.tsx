@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine, ArrowLeft, ArrowRight, BookOpen, Check, CheckCheck,
   CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardCheck,
@@ -15,6 +15,7 @@ import {
 } from '@/lib/scoring';
 import { assignmentName, contentLanguage, type Language } from '@/lib/languages';
 import { SAMPLE_DOCUMENTS } from '@/lib/sample-documents';
+import { reviewAccess } from '@/components/auth/client';
 import SignOutButton from '@/components/auth/sign-out-button';
 import Onboarding, { OnboardingSteps, type Qualification, type TestQuestion } from './onboarding';
 
@@ -39,9 +40,9 @@ const DEMO_PROGRESS_KEY = 'annotation-demo-onboarding:v3';
 const newDemoQualification = (): Qualification => ({ passed: false, ready: true, version: 'demo', guidelineRead: false, guidelineReadAt: null, passedAt: null });
 const SCORE_NAMES = ['Unacceptable', 'Major issues', 'Needs improvement', 'Fully successful', 'Exceptional'];
 
-async function api<T>(path: string, body?: unknown, expectedActor?: string): Promise<T> {
+async function api<T>(path: string, body?: unknown, expectedActor?: string, timeoutMs = 25000): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(path, { method: body ? 'POST' : 'GET', headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(expectedActor ? { 'X-Annotation-Actor': expectedActor } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: controller.signal, cache: 'no-store' });
     const value = await response.json().catch(() => ({})) as Record<string, unknown>;
@@ -67,9 +68,8 @@ function ProjectIcon({ id, size = 19 }: { id: string; size?: number }) {
   return id === 'chemistry' ? <FlaskConical size={size} /> : id === 'un' ? <Globe2 size={size} /> : <Scale size={size} />;
 }
 
-export default function AnnotationApp() {
+export default function AnnotationApp({ demo }: { demo: boolean }) {
   const [session, setSession] = useState<Session | null>(null);
-  const [demo, setDemo] = useState(false);
   const [view, setView] = useState<View>('overview');
   const [project, setProject] = useState<Project | null>(null);
   const [projectData, setProjectData] = useState<ProjectData | null>(null);
@@ -96,6 +96,7 @@ export default function AnnotationApp() {
   const [demoProgress, setDemoProgress] = useState<Record<string, Qualification>>({});
   const [demoReceipts, setDemoReceipts] = useState<Record<string, Receipt>>({});
   const loadSequence = useRef(0);
+  const sessionSequence = useRef(0);
   const isChemistry = project?.domain === 'chemistry';
   const projects = demo ? DEMO_PROJECTS.map(p => ({ ...p, qualified: !!demoProgress[p.id]?.passed, submitted: Object.keys(demoReceipts).filter(key => key.startsWith(`${p.id}:`)).length })) : session?.projects || [];
   const user = demo ? { id: 'demo', name: 'Demo annotator', email: 'Sample workspace' } : session?.user;
@@ -107,9 +108,7 @@ export default function AnnotationApp() {
   function accountApi<T>(path: string, body?: unknown) { return api<T>(path, body, demo ? undefined : user?.id); }
 
   useEffect(() => {
-    const isDemo = new URLSearchParams(window.location.search).get('demo') === '1';
-    setDemo(isDemo);
-    if (isDemo) {
+    if (demo) {
       setSession({ user: null, isAdmin: false, projects: [], configured: true, authMode: 'local' });
       const p = DEMO_PROJECTS[0];
       setProject(p);
@@ -131,10 +130,10 @@ export default function AnnotationApp() {
         setSession(current);
       }).catch(e => { setError(errorMessage(e)); setSession({ user: null, isAdmin: false, projects: [], configured: false, authMode: 'local' }); });
     }
-  }, []);
+  }, [demo]);
 
   useEffect(() => {
-    const expired = () => setSessionExpired(true);
+    const expired = () => { ++sessionSequence.current; setCheckingSession(false); setSessionExpired(true); };
     window.addEventListener('annotation:session-expired', expired);
     return () => window.removeEventListener('annotation:session-expired', expired);
   }, []);
@@ -152,20 +151,65 @@ export default function AnnotationApp() {
     catch { setDraftWarning('This browser could not keep a recovery draft. Keep this page open until you submit.'); }
   }, [cacheKey, draft, dirty, demo, receipt]);
 
-  async function checkSessionAgain() {
-    if (checkingSession) return;
-    setCheckingSession(true);
+  const qualified = !!projectData?.qualification.passed;
+  const checkSessionAgain = useCallback(async (background = false) => {
+    const sequence = ++sessionSequence.current;
+    if (!background) setCheckingSession(true);
     try {
-      const current = await api<Session>('/api/session');
-      if (!current.user) throw new Error('Please sign in, then check your session again.');
-      if (current.user.id !== user?.id) throw new Error(`A different account is signed in. Sign in as ${user?.email || 'the original annotator'} to continue this review. Your draft remains unchanged.`);
-      if (project && !current.projects.some(item => item.id === project.id && item.language === project.language)) {
-        setProject(null); setProjectData(null); setDoc(null); setDraft(null); setReceipt(null); setDirty(false); setView('overview');
+      const current = await api<Session>('/api/session', undefined, undefined, 5000);
+      if (sequence !== sessionSequence.current) return;
+      const access = reviewAccess(current, user?.id, project && { ...project, qualified });
+      if (access === 'locked') {
+        setSessionExpired(true);
+        return;
       }
-      setSession(current); setSessionExpired(false); setError('');
-    } catch (failure) { setError(errorMessage(failure)); }
-    finally { setCheckingSession(false); }
-  }
+      if (access === 'changed') {
+        // An earlier document request must never restore a revoked assignment.
+        ++loadSequence.current;
+        setBusy(false); setAnswers({}); setTestResult(null); setDraftWarning('');
+        setProject(null); setProjectData(null); setDoc(null); setDraft(null); setReceipt(null); setDirty(false); setView('overview');
+        setError('Your assignment changed. Open your current project to continue.');
+        setSession(current);
+      } else if (!background) {
+        setSession(current);
+      }
+      setSessionExpired(false);
+    } catch {
+      if (sequence === sessionSequence.current) setSessionExpired(true);
+    } finally {
+      if (sequence === sessionSequence.current) setCheckingSession(false);
+    }
+  }, [project, qualified, user?.id]);
+
+  useEffect(() => {
+    if (demo || !project || !qualified || !user?.id) return;
+    // Cover the review before the tab goes into the background. Revalidate on
+    // return and periodically for an assignment changed while the tab is open.
+    const hide = () => { ++sessionSequence.current; setCheckingSession(true); };
+    const resume = () => { if (!document.hidden) void checkSessionAgain(); };
+    const visibility = () => { if (document.hidden) hide(); else resume(); };
+    const offline = () => { ++sessionSequence.current; setCheckingSession(false); setSessionExpired(true); };
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void checkSessionAgain(true);
+    }, 15000);
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', resume);
+    window.addEventListener('focus', resume);
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      ++sessionSequence.current;
+      setCheckingSession(false);
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', resume);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', visibility);
+    };
+  }, [demo, project, qualified, user?.id, checkSessionAgain]);
 
   function clearSignedOutView() {
     setDirty(false); setDoc(null); setDraft(null); setReceipt(null); setProject(null); setProjectData(null);
@@ -194,7 +238,12 @@ export default function AnnotationApp() {
         } catch { /* A damaged recovery draft never changes server data. */ }
       }
       setDoc(loaded); setDraft(loadedDraft); setReceipt(loaded.submission || null); setDirty(recovered); setExpanded([]); setView('workspace');
-    } catch (e) { setError(errorMessage(e)); }
+    } catch (e) {
+      if (sequence !== loadSequence.current) return;
+      setError(errorMessage(e));
+      const status = (e as { status?: number }).status;
+      if (!demo && (status === 403 || status === 404)) void checkSessionAgain();
+    }
     finally { if (sequence === loadSequence.current) setBusy(false); }
   }
 
@@ -320,6 +369,7 @@ export default function AnnotationApp() {
     } catch (e) {
       const status = (e as { status?: number }).status;
       if (status === 400 || status === 422) setDraft(prev => prev ? { ...prev, pending: false } : prev);
+      if (!demo && (status === 403 || status === 404 || status === 409)) void checkSessionAgain();
       setError(errorMessage(e));
     }
     finally { setSaving(false); }
@@ -369,9 +419,9 @@ export default function AnnotationApp() {
         {demo && <div className="demo-banner"><Sparkles size={14} /><strong>Demo workspace</strong><span>Sample documents. Preview submissions stay in this session and are not saved to the server.</span>{projectData?.qualification.passed && <a className="demo-csv-link" href={`/samples/${project?.id || 'eurlex'}.csv`} download><ArrowDownToLine size={12} />Sample CSV</a>}</div>}
         <main className={`main-content ${view === 'workspace' ? 'workspace-content' : ''}`}>
           {error && <div className="notice notice-error" role="alert"><CircleHelp size={18} /><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}><X size={16} /></button></div>}
-          {sessionExpired && !demo && <div className="notice notice-warning session-recovery" role="alert"><LockKeyhole size={18} /><div><strong>Sign in again to continue</strong><p>Your current work is still here. Sign in as {user?.email} in the new tab, then check your session before retrying.</p></div><a className="button button-secondary" href={session?.authMode === 'chatgpt' ? signInPath : '/login?switch_account=1'} target="_blank" rel="noreferrer">Sign in again <ArrowRight size={14} /></a><button className="button button-secondary" disabled={checkingSession} onClick={() => void checkSessionAgain()}>{checkingSession ? <Loader2 size={14} className="spin" /> : <Check size={14} />}Check session</button></div>}
+          {sessionExpired && !demo && <div className="notice notice-warning session-recovery" role="alert"><LockKeyhole size={18} /><div><strong>Review hidden until access is verified</strong><p>Check your connection and retry. If your session ended, sign in again with the original account.</p></div><a className="button button-secondary" href={session?.authMode === 'chatgpt' ? signInPath : '/login?switch_account=1'} target="_blank" rel="noreferrer">Sign in again <ArrowRight size={14} /></a><button className="button button-secondary" disabled={checkingSession} onClick={() => void checkSessionAgain()}>{checkingSession ? <Loader2 size={14} className="spin" /> : <Check size={14} />}Check session</button></div>}
           {draftWarning && <div className="notice notice-warning" role="alert">{draftWarning}</div>}
-          {!session || busy ? <div className="loading-state"><Loader2 className="spin" size={24} /><p>{busy ? 'Opening your workspace…' : 'Preparing your workspace…'}</p></div> : view === 'overview' ? <>
+          {sessionExpired && !demo ? null : !session || busy || checkingSession ? <div className="loading-state"><Loader2 className="spin" size={24} /><p>{checkingSession ? 'Checking your assignment…' : busy ? 'Opening your workspace…' : 'Preparing your workspace…'}</p></div> : view === 'overview' ? <>
             <div className="page-heading"><div><div className="eyebrow">A CLOSER LOOK MAKES THE DIFFERENCE</div><h1>Your annotation workspace<span className="heading-dot">.</span></h1><p>Thoughtful review. Reliable research. One document at a time.</p></div><span className="heading-art"><ClipboardCheck size={34} strokeWidth={1.25} /></span></div>
             <div className="overview-stats"><div><span className="stat-icon"><LayoutGrid size={19} /></span><div><strong>{projects.length.toString().padStart(2, '0')}</strong><span>Assigned projects</span></div></div><div><span className="stat-icon"><FileCheck2 size={19} /></span><div><strong>{projects.reduce((sum, p) => sum + p.submitted, 0).toString().padStart(2, '0')}</strong><span>{demo ? 'Previewed documents' : 'Submitted documents'}</span></div></div><div><span className="stat-icon"><ShieldCheck size={19} /></span><div><strong>Just you</strong><span>Your ratings remain private</span></div></div></div>
             <div className="section-heading"><h2>My projects <span>{projects.length}</span></h2><span>Only projects assigned to you appear here</span></div>

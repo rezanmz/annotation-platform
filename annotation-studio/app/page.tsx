@@ -14,5 +14,5 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ d
     if (!user) redirect("/login");
     if (user.isAdmin) redirect("/admin");
   }
-  return <AnnotationApp />;
+  return <AnnotationApp demo={demo} />;
 }
